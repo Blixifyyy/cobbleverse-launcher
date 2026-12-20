@@ -31,6 +31,10 @@ PolyMC, CurseForge, GDLauncher, ATLauncher** and **Minecraft Launcher** profiles
   Mods are matched by checksum, so you still end up with exactly the server's version.
 * Your other launcher's install is only read, never changed.
 
+For CurseForge it checks the default `curseforge\minecraft\Instances` folder and the usual spots on other drives
+(e.g. `D:\CurseForge`), and reads the pack version from `minecraftinstance.json`. If you moved CurseForge somewhere else,
+click **Choose folder…** and pick the modpack's folder (in CurseForge: right-click the modpack → *Open Folder*).
+
 You can run it again any time from **Settings → Import from another launcher**.
 
 ## Getting the launcher

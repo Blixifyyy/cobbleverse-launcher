@@ -196,15 +196,18 @@ async function openUpdates() {
 }
 
 /* ------------------------------------------------------------------ import from other launchers */
-async function openImport(auto = false) {
+async function openImport(auto = false, extra = null) {
   const info = await api.find_imports();
+  if (extra && !info.installs.some((x) => x.path === extra.path)) info.installs.unshift(extra);
   if (auto && (info.dismissed || !info.installs.length)) return;
   closeOverlays();
   $("import").hidden = false;
   $("import-title").textContent = info.installs.length ? "Found Cobbleverse on this PC" : "Import from another launcher";
   if (!info.installs.length) {
-    $("import-body").innerHTML = `<p class="lead">No Cobbleverse installs found in Modrinth App, Prism Launcher, CurseForge, GDLauncher, ATLauncher or the Minecraft Launcher.</p>
-      <div class="actions"><button class="btn secondary" data-close>Close</button></div>`;
+    $("import-body").innerHTML = `<p class="lead">No Cobbleverse install found automatically. If yours is in CurseForge, pick its folder:
+      <span class="muted small">CurseForge → right-click the modpack → <b>Open Folder</b> shows where it is.</span></p>
+      <div class="actions"><button class="btn secondary" data-close>Close</button><button class="btn" id="imp-browse">Choose folder…</button></div>`;
+    $("imp-browse").addEventListener("click", browseImport);
     return;
   }
   const first = !info.installed;
@@ -230,6 +233,7 @@ async function openImport(auto = false) {
       <span>Map data &amp; waypoints</span><span>Screenshots, resource &amp; shader packs</span>
       ${first ? `<span>Reuses mod files that match ${esc(info.serverVersion)}</span>` : ""}<span>Your other launcher stays untouched</span></div>
     <div class="actions">
+      <button class="btn secondary" id="imp-browse" style="margin-right:auto">Choose folder…</button>
       <button class="btn secondary" id="imp-skip">${first ? "Start fresh" : "Cancel"}</button>
       <button class="btn" id="imp-go">${first ? "Import &amp; set up" : "Import"}</button>
     </div>`;
@@ -239,6 +243,7 @@ async function openImport(auto = false) {
       el.classList.add("sel");
     });
   }
+  $("imp-browse").addEventListener("click", browseImport);
   $("imp-skip").addEventListener("click", () => { api.dismiss_import(); closeOverlays(); });
   $("imp-go").addEventListener("click", async () => {
     const i = Number(document.querySelector(".inst input:checked").value);
@@ -246,6 +251,13 @@ async function openImport(auto = false) {
     $("status-line").textContent = `Importing from ${info.installs[i].launcher}…`;
     if (!(await api.import_install(info.installs[i].path))) setBusy(false);
   });
+}
+
+async function browseImport() {
+  const r = await api.browse_import();
+  if (r.cancelled) return;
+  if (r.error) { toast(r.error, "error"); return; }
+  openImport(false, r.install);
 }
 
 function closeOverlays() { for (const o of document.querySelectorAll(".overlay")) o.hidden = true; }

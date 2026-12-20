@@ -35,7 +35,7 @@ from pathlib import Path
 
 import requests
 
-LAUNCHER_VERSION = "2.1.0"
+LAUNCHER_VERSION = "2.1.1"
 USER_AGENT = f"CobbleverseLauncher/{LAUNCHER_VERSION} (private launcher)"
 MODRINTH_API = "https://api.modrinth.com/v2"
 PRISM_REPO = "PrismLauncher/PrismLauncher"
@@ -583,13 +583,14 @@ def find_existing_installs(project_id: str | None = None, versions: list[dict] |
                 add(launcher, cfg.get("name", inst.name), inst,
                     by_id.get(cfg.get("ManagedPackVersionID", "")) or cfg.get("ManagedPackVersionName"))
 
-    # CurseForge
-    cf = home / "curseforge" / "minecraft" / "Instances"
-    if cf.is_dir():
+    # CurseForge (default folder, plus moved folders on other drives)
+    for cf in curseforge_roots():
         for inst in cf.iterdir():
             meta = read_json(inst / "minecraftinstance.json", {})
-            if matches(inst.name, meta.get("name")):
-                add("CurseForge", meta.get("name", inst.name), inst)
+            pack = meta.get("installedModpack") or {}
+            pfile = pack.get("installedFile") or {}
+            if matches(inst.name, meta.get("name"), pack.get("name"), pfile.get("displayName"), pfile.get("fileName")):
+                add("CurseForge", meta.get("name", inst.name), inst, curseforge_pack_version(meta))
 
     # GDLauncher, ATLauncher
     for launcher, root in (("GDLauncher", appdata / "gdlauncher_carbon" / "data" / "instances"),
@@ -613,6 +614,60 @@ def find_existing_installs(project_id: str | None = None, versions: list[dict] |
             seen.add(f["path"])
             unique.append(f)
     return unique
+
+
+def curseforge_roots() -> list[Path]:
+    """CurseForge's Instances folder: the default one, and the usual spots if it was moved to another drive."""
+    cands = [Path.home() / "curseforge" / "minecraft" / "Instances"]
+    if os.name == "nt":
+        for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+            drive = Path(f"{letter}:/")
+            try:
+                if not drive.exists():
+                    continue
+            except OSError:
+                continue
+            for sub in ("CurseForge", "Games/CurseForge", "Program Files/CurseForge", "curseforge/minecraft"):
+                cands += [drive / sub / "minecraft" / "Instances", drive / sub / "Instances"]
+    seen, out = set(), []
+    for c in cands:
+        try:
+            key = str(c.resolve()).lower()
+            if c.is_dir() and key not in seen:
+                seen.add(key)
+                out.append(c)
+        except OSError:
+            pass
+    return out
+
+
+def curseforge_pack_version(meta: dict) -> str | None:
+    """Pull the modpack version (e.g. 1.7.42) out of minecraftinstance.json, skipping the Minecraft version."""
+    pack = meta.get("installedModpack") or {}
+    pfile = pack.get("installedFile") or {}
+    mc = str(meta.get("gameVersion") or (meta.get("baseModLoader") or {}).get("minecraftVersion") or "")
+    for text in (pfile.get("displayName"), pfile.get("fileName"), meta.get("name")):
+        if not text:
+            continue
+        nums = [n for n in re.findall(r"\d+\.\d+(?:\.\d+)*", str(text)) if n != mc]
+        if nums:
+            return nums[-1]
+    return None
+
+
+def describe_folder(path: str) -> dict | None:
+    """For a folder the player picked by hand: find its game folder and say what's in it."""
+    root = Path(path)
+    gd = _game_dir(root)
+    if gd is None:
+        return None
+    meta = read_json(root / "minecraftinstance.json", {}) or read_json(gd / "minecraftinstance.json", {})
+    saves, mods = gd / "saves", gd / "mods"
+    return {"launcher": "CurseForge" if meta else "Folder you picked",
+            "name": meta.get("name") or root.name, "path": str(gd),
+            "version": curseforge_pack_version(meta) if meta else None,
+            "worlds": sum(1 for p in saves.iterdir() if p.is_dir()) if saves.is_dir() else 0,
+            "mods": sum(1 for p in mods.iterdir() if p.suffix == ".jar") if mods.is_dir() else 0}
 
 
 def seed_index(seed: Path, sizes: set) -> dict:
@@ -852,6 +907,18 @@ class Api:
                 "dismissed": bool(settings.get("import_dismissed")),
                 "serverVersion": str(CONFIG.get("modpack_version", "latest")),
                 "installed": read_json(INSTALLED_FILE, {}).get("version_number")}
+
+    def browse_import(self) -> dict:
+        """Let the player pick an install folder by hand (e.g. a CurseForge instance in a custom location)."""
+        import webview
+        start = next(iter(curseforge_roots()), Path.home())
+        picked = self._window.create_file_dialog(webview.FOLDER_DIALOG, directory=str(start)) if self._window else None
+        if not picked:
+            return {"cancelled": True}
+        info = describe_folder(picked[0] if isinstance(picked, (list, tuple)) else picked)
+        if info is None:
+            return {"error": "That folder doesn't look like a Minecraft install (no mods, saves or options.txt)."}
+        return {"install": info}
 
     def dismiss_import(self) -> None:
         s = read_json(SETTINGS_FILE, {})

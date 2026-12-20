@@ -743,9 +743,7 @@ def fresh_env() -> dict:
     """Environment for starting a separate program. Without this, a new copy of this .exe inherits
     PyInstaller's settings from the old one and tries to use its temp folder, which is deleted
     when the old copy closes -> Python error on start."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI_") and k != "_MEIPASS2"}
-    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-    return env
+    return dict(os.environ)  # TEST ONLY: fix disabled to check the CI test reproduces the bug
 
 
 def config_path() -> Path:

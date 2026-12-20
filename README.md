@@ -1,94 +1,79 @@
 # Cobbleverse Launcher
 
-A small private Windows launcher for you and your friend. Press **PLAY** and it:
+A private Windows launcher for our Cobbleverse server. Press **PLAY** and it:
 
-1. Signs you in with your Microsoft account (you each need Minecraft: Java Edition).
-2. On first run, downloads the **Cobbleverse** version set in `config.json` (1.7.42, the version your server runs). PLAY **never updates by itself**: updates happen only from the **Check for updates** button.
-3. Installs the right Minecraft version, the Fabric loader and Java. Nothing else needs to be installed.
-4. Adds your server to the multiplayer list and joins it straight away.
+1. Downloads the **Cobbleverse** modpack from Modrinth (the version set in `config.json`, 1.7.42) the first time.
+2. Sets up Minecraft, Fabric and Java.
+3. Starts the game and joins **76.179.160.165:25566**.
 
-The game data lives in `%APPDATA%\CobbleverseLauncher`, separate from the normal Minecraft launcher.
+It also shows whether the server is online and who's on it, plus the modpack's patch notes.
 
----
+## No Azure needed: how sign-in works
 
-## Step 1: Register the launcher with Microsoft (one time, about 10 min plus waiting for approval)
+Signing in to Minecraft needs a Microsoft-approved app. Instead of registering our own, the launcher
+uses a hidden, portable copy of [Prism Launcher](https://prismlauncher.org) for sign-in and starting the game.
+Prism is a popular open-source launcher that already has that approval.
 
-Every third-party launcher needs its own Azure "app" to sign people in with Microsoft.
+* On the **first PLAY**, a Prism window asks you to sign in with Microsoft. Do it once and it remembers you.
+* After that, PLAY goes straight into the game.
+* Everyone still needs their own Minecraft: Java Edition account.
 
-1. Go to <https://portal.azure.com> → **App registrations** → **New registration**.
-   * Name: `Cobbleverse Launcher`
-   * Supported account types: **Personal Microsoft accounts only**
-   * Redirect URI: platform **Public client/native (mobile & desktop)**, value `http://localhost:53682`
-2. Copy the **Application (client) ID** into `config.json` → `azure_client_id`.
-3. **Ask Mojang to approve the app for Minecraft sign-in.** New Azure apps are blocked from the
-   Minecraft API until approved. Fill in the form at <https://aka.ms/mce-reviewappid> with your client ID.
-   Approval can take days to weeks. Until then, sign-in fails with "Your Azure app isn't approved".
+Everything lives in `%APPDATA%\CobbleverseLauncher` (Prism in `prism\`, the game in `prism\instances\cobbleverse\minecraft\`).
 
-## Step 2: Edit `config.json`
+## Getting the launcher
 
-| Key | What to put |
+Download `CobbleverseLauncher.exe` and `config.json` from the
+[Releases page](https://github.com/Blixifyyy/cobbleverse-launcher/releases) and keep them in the same folder.
+
+> Windows SmartScreen may warn about an unsigned .exe the first time: *More info → Run anyway*.
+> The window uses Microsoft Edge WebView2, which Windows 10/11 already has.
+
+## `config.json`
+
+| Key | What it does |
 |---|---|
-| `server_name` | Name shown in the launcher and the in-game server list |
-| `server_address` | Your server, e.g. `play.myserver.net:25565` |
-| `modpack_version` | The Cobbleverse version your server runs (`1.7.42`). Installed on first run and marked "(server)" in the updater. |
-| `launcher_update_repo` | Optional: a GitHub repo like `yourname/cobbleverse-launcher` for launcher self-updates (see below). Leave empty to turn this off. |
-| `default_ram_gb` | Starting RAM. Cobbleverse is happy with 6–8 GB |
-| `auto_join_server` | `true` joins the server on launch, `false` opens the main menu |
+| `server_name`, `server_address` | Shown in the launcher; the address is also the server you join |
+| `modpack_version` | The Cobbleverse version the server runs. Installed on first PLAY and marked "(server)" in Updates |
+| `auto_join_server` | `true` = join the server on launch, `false` = open the main menu |
+| `launcher_update_repo` | GitHub repo the launcher checks for its own updates |
+| `default_ram_gb` | Starting memory (also adjustable in Settings) |
 
-You can change `config.json` next to the `.exe` at any time without rebuilding.
-
-## Step 3: Get the .exe
-
-Easiest: let GitHub build it (see *Launcher itself* below) and download it from the Releases page.
-Or build it yourself on Windows:
-
-1. Install Python 3.10+ from python.org and tick **"Add Python to PATH"**.
-2. Optional: put an `icon.ico` in this folder.
-3. Double-click **`build.bat`**.
-4. Send your friend `dist\CobbleverseLauncher.exe` **and** `dist\config.json`, and tell them to keep both in the same folder.
-
-> Windows SmartScreen may warn about an unsigned .exe the first time. Click *More info → Run anyway*.
-
-To test without building: `pip install -r requirements.txt` then `python launcher.py`.
+**Custom background:** put a `background.jpg` (or `.png` / `.webp`) next to the .exe, e.g. a screenshot of your base.
 
 ## Updating (always manual)
 
-Click **Check for updates** at the bottom of the launcher. It never checks on its own.
+PLAY never updates anything. Click **Updates** in the launcher:
 
-**Modpack.** The window shows the installed version, the server's version and the newest version.
-Pick a version from the list and click *Install selected version*. Only changed files are downloaded,
-and mods the new version dropped are removed. If you pick a version that isn't the server's, it warns you first.
+* **Modpack**: pick a version and click *Install*. Only changed files download, and mods the new version
+  dropped are removed. Your keybinds, video settings and server list are kept. It warns you if the version doesn't match the server.
+* **Launcher**: installs a newer release from GitHub and restarts.
+* **Game engine**: updates the hidden copy of Prism Launcher.
 
-When you update the server to a new Cobbleverse version:
-1. Update the server.
-2. Change `modpack_version` in `config.json` (yours and your friend's). This just makes the right version show as "(server)".
-3. Each of you clicks **Check for updates** and installs that version.
+When you update the server to a new Cobbleverse version, change `modpack_version` in `config.json` too, then each player installs that version from Updates.
 
-**Launcher itself.** The launcher checks the GitHub Releases of `Blixifyyy/cobbleverse-launcher`
-(set in `launcher_update_repo`).
+> ⚠️ Launcher self-updates only work if this repo is **public**. The launcher can't see a private repo's releases.
 
-> ⚠️ **The repo must be public** for this to work. The launcher downloads without signing in to GitHub,
-> so it can't see a private repo's releases. Note that `config.json`, and so your server address, is visible in a public repo.
+## Releasing a new launcher version
 
-GitHub builds the `.exe` for you (`.github/workflows/release.yml`). To release a new launcher version:
-1. Raise `LAUNCHER_VERSION` at the top of `launcher.py`, e.g. `1.0.1`, and commit.
-2. Push a matching tag:
-   ```bash
-   git tag v1.0.1
-   ```
-   ```bash
-   git push origin v1.0.1
-   ```
-   (or on GitHub: *Releases → Draft a new release → new tag `v1.0.1` → Publish*).
+GitHub builds the .exe for you (`.github/workflows/release.yml`):
+
+1. Raise `LAUNCHER_VERSION` at the top of `launcher.py` (e.g. `2.0.1`) and commit.
+2. On GitHub: *Releases → Draft a new release → new tag `v2.0.1` → Publish*.
 3. A few minutes later the release has `CobbleverseLauncher.exe` and `config.json` attached.
-   Clicking *Check for updates → Update launcher* downloads the new .exe, swaps it in and restarts.
 
-The build fails on purpose if the tag doesn't match `LAUNCHER_VERSION`, so you can't publish a launcher that keeps offering itself as an update.
+The build fails if the tag doesn't match `LAUNCHER_VERSION`, and it runs the finished .exe once as a self-test.
+
+To build locally instead: install Python 3.10+, then double-click `build.bat`.
+To run from source: `pip install -r requirements.txt`, then `python launcher.py`.
+
+## Project layout
+
+* `launcher.py`: backend (modpack install, Prism setup, server status, updates)
+* `ui/`: the interface (HTML/CSS/JS), shown with pywebview
+* `config.json`: server and modpack settings
 
 ## Troubleshooting
 
-* **"Open game folder"** opens the instance. Logs are in `logs/`, and the launcher's own logs
-  (`last_launch.log`, `launcher_error.log`) are one folder up.
-* Adding your own mods: drop them in `mods/`. The launcher only removes mods that came from the pack.
-* Your `options.txt` (keybinds, video settings) and server list are never overwritten by updates.
-* Sign-in data (a refresh token) is saved in `%APPDATA%\CobbleverseLauncher\account.json`. Don't share that file.
+* **Game folder** button opens the Minecraft folder (mods, screenshots, logs).
+* Errors are saved to `%APPDATA%\CobbleverseLauncher\launcher_error.log`.
+* Your own extra mods can go in `mods/`. The launcher only removes mods that came from the pack.

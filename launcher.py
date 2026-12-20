@@ -1,54 +1,52 @@
 """
-Cobbleverse Launcher - a small private launcher for one Minecraft server.
+Cobbleverse Launcher - a private launcher for one Minecraft server.
 
-What it does:
-  * Signs in with a real Microsoft account (Minecraft Java Edition required).
-  * Downloads / updates the Cobbleverse modpack from Modrinth (.mrpack),
-    only re-downloading files that changed and removing mods that were dropped.
-  * Installs the right Minecraft + Fabric version and Java runtime.
-  * Adds your server to the in-game list and (optionally) joins it on launch.
+* Looks: an HTML/CSS interface (ui/) in a native window (pywebview + Edge WebView2).
+* Sign-in: handled by a hidden, portable copy of Prism Launcher, which already has
+  Microsoft's approval to sign players in. No Azure app needed.
+* Modpack: Cobbleverse is installed from Modrinth into a Prism instance. PLAY never
+  updates it; updates happen only from the Updates window.
+* Join: Prism is started with --launch <instance> --server <address>.
 
-Settings live in config.json (next to the .exe, or bundled inside it).
-Player data lives in %APPDATA%\\CobbleverseLauncher.
+Settings: config.json (next to the .exe wins over the bundled one).
+Data: %APPDATA%\\CobbleverseLauncher
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
-import http.server
 import json
 import os
-import queue
+import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
 import threading
+import time
 import traceback
-import urllib.parse
 import webbrowser
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-import tkinter as tk
-from tkinter import messagebox, ttk
-
 import requests
-import minecraft_launcher_lib as mll
 
-LAUNCHER_VERSION = "1.0.0"
+LAUNCHER_VERSION = "2.0.0"
 USER_AGENT = f"CobbleverseLauncher/{LAUNCHER_VERSION} (private launcher)"
 MODRINTH_API = "https://api.modrinth.com/v2"
+PRISM_REPO = "PrismLauncher/PrismLauncher"
+INSTANCE_ID = "cobbleverse"
 
-# Files the player is allowed to change; the modpack never overwrites them once they exist.
+# Files the player owns; the modpack never overwrites them once they exist.
 USER_OWNED_FILES = {"options.txt", "servers.dat", "optionsof.txt", "optionsshaders.txt"}
 
 
 # --------------------------------------------------------------------------- paths / config
 
 def app_dir() -> Path:
-    """Folder that holds the .exe (or this script)."""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent
     return Path(__file__).parent
@@ -59,8 +57,6 @@ def bundled_dir() -> Path:
 
 
 def load_config() -> dict:
-    # A config.json next to the .exe wins over the one baked into it,
-    # so you can change the server address without rebuilding.
     for p in (app_dir() / "config.json", bundled_dir() / "config.json"):
         if p.exists():
             return json.loads(p.read_text(encoding="utf-8"))
@@ -69,13 +65,14 @@ def load_config() -> dict:
 
 CONFIG = load_config()
 DATA = Path(os.environ.get("APPDATA", Path.home())) / "CobbleverseLauncher"
-MC_DIR = DATA / "minecraft"     # shared: versions, libraries, assets, java runtime
-GAME_DIR = DATA / "instance"    # the modpack: mods, config, saves, logs
+PRISM_DIR = DATA / "prism"
+INSTANCE_DIR = PRISM_DIR / "instances" / INSTANCE_ID
+GAME_DIR = INSTANCE_DIR / "minecraft"
 CACHE = DATA / "cache"
-ACCOUNT_FILE = DATA / "account.json"
 SETTINGS_FILE = DATA / "settings.json"
 INSTALLED_FILE = DATA / "installed.json"
-for d in (MC_DIR, GAME_DIR, CACHE):
+PRISM_FILE = DATA / "prism.json"
+for d in (GAME_DIR, CACHE):
     d.mkdir(parents=True, exist_ok=True)
 
 
@@ -87,16 +84,37 @@ def read_json(path: Path, default):
 
 
 def write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     tmp.replace(path)
 
 
-def split_address(addr: str) -> tuple[str, str]:
+def split_address(addr: str) -> tuple[str, int]:
     host, _, port = addr.strip().rpartition(":")
     if not host or not port.isdigit():
-        return addr.strip(), "25565"
-    return host, port
+        return addr.strip(), 25565
+    return host, int(port)
+
+
+def total_ram_gb() -> int:
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class MEMSTAT(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("sullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            m = MEMSTAT()
+            m.dwLength = ctypes.sizeof(MEMSTAT)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+            return max(4, round(m.ullTotalPhys / 1024 ** 3))
+        return max(4, round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024 ** 3))
+    except Exception:  # noqa: BLE001
+        return 16
 
 
 # --------------------------------------------------------------------------- downloads
@@ -113,7 +131,7 @@ def sha1_of(path: Path) -> str:
     return h.hexdigest()
 
 
-def download(urls: list[str], dest: Path, sha1: str | None = None) -> None:
+def download(urls: list[str], dest: Path, sha1: str | None = None, on_bytes=None) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     last_err: Exception | None = None
     for url in urls:
@@ -122,14 +140,19 @@ def download(urls: list[str], dest: Path, sha1: str | None = None) -> None:
                 tmp = dest.with_name(dest.name + ".part")
                 with session.get(url, stream=True, timeout=60) as r:
                     r.raise_for_status()
+                    total = int(r.headers.get("Content-Length") or 0)
+                    done = 0
                     with open(tmp, "wb") as f:
                         for chunk in r.iter_content(1 << 16):
                             f.write(chunk)
+                            done += len(chunk)
+                            if on_bytes and total:
+                                on_bytes(done, total)
                 if sha1 and sha1_of(tmp) != sha1:
                     raise IOError(f"checksum mismatch for {dest.name}")
                 tmp.replace(dest)
                 return
-            except Exception as e:  # noqa: BLE001 - retry anything
+            except Exception as e:  # noqa: BLE001
                 last_err = e
     raise RuntimeError(f"Could not download {dest.name}: {last_err}")
 
@@ -137,14 +160,115 @@ def download(urls: list[str], dest: Path, sha1: str | None = None) -> None:
 def safe_join(root: Path, rel: str) -> Path:
     p = (root / rel).resolve()
     if root.resolve() not in p.parents and p != root.resolve():
-        raise RuntimeError(f"Modpack tried to write outside its folder: {rel}")
+        raise RuntimeError(f"Tried to write outside its folder: {rel}")
     return p
+
+
+# --------------------------------------------------------------------------- INI helper (Prism .cfg files)
+
+def ini_set(path: Path, values: dict) -> None:
+    """Set keys in a Prism-style INI file, keeping everything else Prism wrote."""
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    if not any(l.strip() == "[General]" for l in lines):
+        lines.insert(0, "[General]")
+    pending = dict(values)
+    for i, line in enumerate(lines):
+        key = line.split("=", 1)[0].strip()
+        if "=" in line and key in pending:
+            lines[i] = f"{key}={pending.pop(key)}"
+    gen = next(i for i, l in enumerate(lines) if l.strip() == "[General]")
+    for k, v in pending.items():
+        lines.insert(gen + 1, f"{k}={v}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+# --------------------------------------------------------------------------- Prism Launcher (does Microsoft sign-in + launching)
+
+def prism_exe() -> Path | None:
+    name = "prismlauncher.exe" if os.name == "nt" else "prismlauncher"
+    for p in [PRISM_DIR / name, *PRISM_DIR.glob(f"*/{name}")]:
+        if p.exists():
+            return p
+    return None
+
+
+def latest_prism_release() -> dict:
+    r = session.get(f"https://api.github.com/repos/{PRISM_REPO}/releases/latest", timeout=30)
+    r.raise_for_status()
+    rel = r.json()
+    asset = next((a for a in rel["assets"]
+                  if a["name"].startswith("PrismLauncher-Windows-MSVC-Portable-") and a["name"].endswith(".zip")),
+                 None)
+    if asset is None:
+        raise RuntimeError("Couldn't find the Windows portable download of Prism Launcher.")
+    return {"version": rel["tag_name"], "url": asset["browser_download_url"], "name": asset["name"]}
+
+
+def install_prism(ui: "Api", release: dict | None = None) -> None:
+    release = release or latest_prism_release()
+    ui.emit(status=f"Downloading game engine (Prism Launcher {release['version']})...", progress=0)
+    zpath = CACHE / release["name"]
+    download([release["url"]], zpath, on_bytes=lambda d, t: ui.emit(progress=d / t))
+    ui.emit(status="Unpacking game engine...", progress=None)
+    with zipfile.ZipFile(zpath) as zf:
+        for m in zf.infolist():
+            dest = safe_join(PRISM_DIR, m.filename)
+            if m.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(m) as src, open(dest, "wb") as out:
+                shutil.copyfileobj(src, out)
+    zpath.unlink(missing_ok=True)
+    exe = prism_exe()
+    ((exe.parent if exe else PRISM_DIR) / "portable.txt").touch()
+    write_json(PRISM_FILE, {"version": release["version"]})
+
+
+def configure_prism(ram_gb: int) -> None:
+    exe = prism_exe()
+    root = exe.parent if exe else PRISM_DIR
+    # Answer Prism's setup questions in advance; only the Microsoft sign-in is left for first PLAY.
+    ini_set(root / "prismlauncher.cfg", {
+        "Language": "en_US",
+        "ApplicationTheme": "dark",
+        "IconTheme": "pe_colored",
+        "AutomaticJavaDownload": "true",
+        "AutomaticJavaSwitch": "true",
+        "UserAskedAboutAutomaticJavaDownload": "true",
+        "ShowConsole": "false",
+        "AutoCloseConsole": "true",
+        "ShowConsoleOnError": "true",
+        "InstanceDir": "instances",
+    })
+    jvm = " ".join(CONFIG.get("extra_jvm_args", []))
+    ini_set(INSTANCE_DIR / "instance.cfg", {
+        "InstanceType": "OneSix",
+        "name": CONFIG.get("server_name", "Cobbleverse"),
+        "OverrideMemory": "true",
+        "MaxMemAlloc": str(ram_gb * 1024),
+        "MinMemAlloc": str(min(ram_gb, 2) * 1024),
+        "OverrideJavaArgs": "true" if jvm else "false",
+        "JvmArgs": jvm,
+        "AutomaticJava": "true",
+    })
+
+
+def write_pack_profile(deps: dict) -> None:
+    uid = {"fabric-loader": "net.fabricmc.fabric-loader", "quilt-loader": "org.quiltmc.quilt-loader",
+           "neoforge": "net.neoforged", "forge": "net.minecraftforge"}
+    components = [{"uid": "net.minecraft", "version": deps["minecraft"], "important": True}]
+    for k, u in uid.items():
+        if k in deps:
+            components.append({"uid": u, "version": deps[k]})
+    # Prism adds intermediary mappings etc. itself when it resolves the pack.
+    write_json(INSTANCE_DIR / "mmc-pack.json", {"formatVersion": 1, "components": components})
 
 
 # --------------------------------------------------------------------------- modpack
 
 def list_modpack_versions() -> list[dict]:
-    """All Cobbleverse versions on Modrinth, newest first."""
     slug = CONFIG["modrinth_project"]
     r = session.get(f"{MODRINTH_API}/project/{slug}/version", timeout=30)
     r.raise_for_status()
@@ -162,48 +286,27 @@ def find_version(versions: list[dict], wanted: str) -> dict:
     for v in versions:
         if wanted in (v["version_number"], v["id"], v["name"]):
             return v
-    raise RuntimeError(
-        f"Modpack version '{wanted}' not found. Available: "
-        + ", ".join(v["version_number"] for v in versions[:10])
-    )
+    raise RuntimeError(f"Modpack version '{wanted}' not found. Available: "
+                       + ", ".join(v["version_number"] for v in versions[:10]))
 
 
-def prepare_game(ui: "UI") -> str:
-    """Called by PLAY. Never updates: first run installs the version from config.json,
-    later runs only repair missing files of whatever version is installed."""
+def install_modpack(ui: "Api", version: dict) -> None:
     installed = read_json(INSTALLED_FILE, {})
-    if installed.get("launch_version"):
-        missing = [p for p in installed.get("hashes", {}) if not (GAME_DIR / p).exists()]
-        if not missing:
-            return installed["launch_version"]
-        ui.status(f"Repairing {len(missing)} missing file(s)...")
-        r = session.get(f"{MODRINTH_API}/version/{installed['modrinth_version_id']}", timeout=30)
-        r.raise_for_status()
-        return install_modpack(ui, r.json())
-
-    ui.status("First run - fetching Cobbleverse...")
-    version = find_version(list_modpack_versions(), str(CONFIG.get("modpack_version", "latest")))
-    return install_modpack(ui, version)
-
-
-def install_modpack(ui: "UI", version: dict) -> str:
-    """Make GAME_DIR match the given Modrinth version. Returns the Minecraft version id to launch."""
-    installed = read_json(INSTALLED_FILE, {})
-
+    num = version["version_number"]
     pack_file = next((f for f in version["files"] if f.get("primary")), version["files"][0])
     mrpack = CACHE / pack_file["filename"]
     if not mrpack.exists() or sha1_of(mrpack) != pack_file["hashes"]["sha1"]:
-        ui.status(f"Downloading Cobbleverse {version['version_number']}...")
-        download([pack_file["url"]], mrpack, pack_file["hashes"]["sha1"])
+        ui.emit(status=f"Downloading Cobbleverse {num}...", progress=0)
+        download([pack_file["url"]], mrpack, pack_file["hashes"]["sha1"],
+                 on_bytes=lambda d, t: ui.emit(progress=d / t))
 
     with zipfile.ZipFile(mrpack) as zf:
         index = json.loads(zf.read("modrinth.index.json"))
 
-        # 1) Mod / resource files listed in the index
-        files = [f for f in index["files"]
-                 if f.get("env", {}).get("client", "required") == "required"]
+        files = [f for f in index["files"] if f.get("env", {}).get("client", "required") == "required"]
         new_hashes: dict[str, str] = {}
         todo = []
+        ui.emit(status="Checking mod files...", progress=None)
         for f in files:
             rel = f["path"].replace("\\", "/")
             dest = safe_join(GAME_DIR, rel)
@@ -211,16 +314,15 @@ def install_modpack(ui: "UI", version: dict) -> str:
             if not (dest.exists() and sha1_of(dest) == f["hashes"]["sha1"]):
                 todo.append((f["downloads"], dest, f["hashes"]["sha1"]))
 
-        ui.status(f"Downloading {len(todo)} of {len(files)} mod files...")
-        ui.progress(0, max(len(todo), 1))
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            futures = [pool.submit(download, *t) for t in todo]
-            for n, fut in enumerate(as_completed(futures), 1):
-                fut.result()
-                ui.progress(n, len(todo))
+        if todo:
+            ui.emit(status=f"Downloading {len(todo)} mods...", progress=0)
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                futures = [pool.submit(download, *t) for t in todo]
+                for n, fut in enumerate(as_completed(futures), 1):
+                    fut.result()
+                    ui.emit(status=f"Downloading mods  {n}/{len(todo)}", progress=n / len(todo))
 
-        # 2) Overrides (configs, datapacks, etc.)
-        ui.status("Applying modpack configs...")
+        ui.emit(status="Applying modpack configs...", progress=None)
         for prefix in ("overrides/", "client-overrides/"):
             for name in zf.namelist():
                 if not name.startswith(prefix) or name.endswith("/"):
@@ -233,41 +335,52 @@ def install_modpack(ui: "UI", version: dict) -> str:
                 with zf.open(name) as src, open(dest, "wb") as out:
                     shutil.copyfileobj(src, out)
                 if rel not in USER_OWNED_FILES:
-                    new_hashes[rel] = new_hashes.get(rel) or "override"
+                    new_hashes.setdefault(rel, "override")
 
-    # 3) Remove files that the previous pack version had but this one doesn't
     for rel in set(installed.get("hashes", {})) - set(new_hashes):
         p = GAME_DIR / rel
         if p.is_file():
             p.unlink()
 
-    # 4) Minecraft + mod loader + Java
-    deps = index["dependencies"]
-    mc_version = deps["minecraft"]
-    cb = ui.lib_callback()
-    loader_id = next((k for k in ("fabric-loader", "quilt-loader", "neoforge", "forge") if k in deps), None)
-    if loader_id is None:
-        ui.status(f"Installing Minecraft {mc_version}...")
-        mll.install.install_minecraft_version(mc_version, str(MC_DIR), callback=cb)
-        launch_version = mc_version
-    else:
-        name = {"fabric-loader": "fabric", "quilt-loader": "quilt"}.get(loader_id, loader_id)
-        ui.status(f"Installing Minecraft {mc_version} + {name} {deps[loader_id]}...")
-        loader = mll.mod_loader.get_mod_loader(name)
-        launch_version = loader.install(mc_version, str(MC_DIR), loader_version=deps[loader_id], callback=cb)
-
-    write_json(INSTALLED_FILE, {
-        "modrinth_version_id": version["id"],
-        "version_number": version["version_number"],
-        "launch_version": launch_version,
-        "hashes": new_hashes,
-    })
+    write_pack_profile(index["dependencies"])
+    write_json(INSTALLED_FILE, {"modrinth_version_id": version["id"], "version_number": num,
+                                "minecraft": index["dependencies"].get("minecraft"), "hashes": new_hashes})
     ensure_server_in_list()
-    ui.status(f"Cobbleverse {version['version_number']} installed")
-    return launch_version
+    ui.emit(status=f"Cobbleverse {num} installed", progress=1)
 
 
-# --------------------------------------------------------------------------- servers.dat (minimal NBT writer)
+def prepare_game(ui: "Api") -> None:
+    """PLAY never updates. First run installs the config version; later runs only repair."""
+    migrate_v1()
+    if prism_exe() is None:
+        install_prism(ui)
+    installed = read_json(INSTALLED_FILE, {})
+    if installed.get("modrinth_version_id") and (INSTANCE_DIR / "mmc-pack.json").exists():
+        missing = [p for p in installed.get("hashes", {}) if not (GAME_DIR / p).exists()]
+        if not missing:
+            return
+        ui.emit(status=f"Repairing {len(missing)} missing files...")
+        r = session.get(f"{MODRINTH_API}/version/{installed['modrinth_version_id']}", timeout=30)
+        r.raise_for_status()
+        install_modpack(ui, r.json())
+        return
+    ui.emit(status="First run - fetching Cobbleverse...", progress=None)
+    install_modpack(ui, find_version(list_modpack_versions(), str(CONFIG.get("modpack_version", "latest"))))
+
+
+def migrate_v1() -> None:
+    """v1 kept the game in DATA/instance. Move worlds/settings over once."""
+    old = DATA / "instance"
+    if old.is_dir() and not (DATA / ".migrated").exists():
+        for name in ("saves", "options.txt", "servers.dat", "screenshots", "resourcepacks", "shaderpacks"):
+            src = old / name
+            if src.exists() and not (GAME_DIR / name).exists():
+                shutil.move(str(src), str(GAME_DIR / name))
+        (DATA / ".migrated").touch()
+        INSTALLED_FILE.unlink(missing_ok=True)  # old file list pointed at the old folder
+
+
+# --------------------------------------------------------------------------- servers.dat (minimal NBT)
 
 def _nbt_str(s: str) -> bytes:
     b = s.encode("utf-8")
@@ -277,113 +390,77 @@ def _nbt_str(s: str) -> bytes:
 def ensure_server_in_list() -> None:
     path = GAME_DIR / "servers.dat"
     if path.exists():
-        return  # don't clobber the player's own list
+        return
     entry = (b"\x08" + _nbt_str("name") + _nbt_str(CONFIG["server_name"])
              + b"\x08" + _nbt_str("ip") + _nbt_str(CONFIG["server_address"])
-             + b"\x01" + _nbt_str("acceptTextures") + b"\x01"
-             + b"\x00")
-    data = (b"\x0a" + _nbt_str("")
-            + b"\x09" + _nbt_str("servers") + b"\x0a" + struct.pack(">i", 1) + entry
-            + b"\x00")
-    path.write_bytes(data)
+             + b"\x01" + _nbt_str("acceptTextures") + b"\x01" + b"\x00")
+    path.write_bytes(b"\x0a" + _nbt_str("") + b"\x09" + _nbt_str("servers") + b"\x0a"
+                     + struct.pack(">i", 1) + entry + b"\x00")
 
 
-# --------------------------------------------------------------------------- Microsoft login
+# --------------------------------------------------------------------------- server status (Minecraft server list ping)
 
-def redirect_uri() -> str:
-    return f"http://localhost:{CONFIG.get('redirect_port', 53682)}"
-
-
-def client_id() -> str:
-    cid = CONFIG.get("azure_client_id", "").strip()
-    if not cid or cid.startswith("PUT-YOUR"):
-        raise RuntimeError("No Azure client ID set in config.json. See README.md, step 1.")
-    return cid
-
-
-def interactive_login() -> dict:
-    """Open the browser, catch the redirect on localhost, finish the Xbox/Minecraft handshake."""
-    cid = client_id()
-    url, state, verifier = mll.microsoft_account.get_secure_login_data(cid, redirect_uri())
-    result: dict = {}
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
-            full = redirect_uri() + self.path
-            ok = mll.microsoft_account.url_contains_auth_code(full)
-            if ok:
-                result["url"] = full
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            msg = ("Signed in! You can close this tab and go back to the launcher."
-                   if ok else "Sign-in was cancelled or failed. Close this tab and try again.")
-            self.wfile.write(f"<html><body style='font-family:sans-serif'><h2>{msg}</h2></body></html>".encode())
-            result.setdefault("done", True)
-
-        def log_message(self, *args):
-            pass
-
-    server = http.server.HTTPServer(("127.0.0.1", CONFIG.get("redirect_port", 53682)), Handler)
-    server.timeout = 1
-    webbrowser.open(url)
-    try:
-        for _ in range(300):  # wait up to 5 minutes
-            server.handle_request()
-            if result.get("done"):
-                break
-    finally:
-        server.server_close()
-    if "url" not in result:
-        raise RuntimeError("Sign-in was not completed.")
-
-    code = mll.microsoft_account.parse_auth_code_url(result["url"], state)
-    data = mll.microsoft_account.complete_login(cid, None, redirect_uri(), code, verifier)
-    save_account(data)
-    return data
+def _varint(n: int) -> bytes:
+    out = b""
+    n &= 0xFFFFFFFF
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        out += bytes([b | (0x80 if n else 0)])
+        if not n:
+            return out
 
 
-def save_account(data: dict) -> None:
-    write_json(ACCOUNT_FILE, {"name": data["name"], "id": data["id"],
-                              "refresh_token": data["refresh_token"]})
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise IOError("connection closed")
+        buf += chunk
+    return buf
 
 
-def refreshed_account() -> dict | None:
-    acc = read_json(ACCOUNT_FILE, None)
-    if not acc:
-        return None
-    data = mll.microsoft_account.complete_refresh(client_id(), None, redirect_uri(), acc["refresh_token"])
-    save_account(data)
-    return data
+def _read_varint(sock: socket.socket) -> int:
+    n = shift = 0
+    while True:
+        b = _recv_exact(sock, 1)[0]
+        n |= (b & 0x7F) << shift
+        if not b & 0x80:
+            return n
+        shift += 7
+        if shift > 35:
+            raise IOError("bad varint")
 
 
-# --------------------------------------------------------------------------- launching
+def _flatten_motd(d) -> str:
+    if isinstance(d, str):
+        return d
+    if isinstance(d, list):
+        return "".join(_flatten_motd(x) for x in d)
+    if isinstance(d, dict):
+        return d.get("text", "") + "".join(_flatten_motd(x) for x in d.get("extra", []))
+    return ""
 
-def launch_game(ui: "UI", account: dict, launch_version: str, ram_gb: int) -> None:
-    host, port = split_address(CONFIG["server_address"])
-    options = {
-        "username": account["name"],
-        "uuid": account["id"],
-        "token": account["access_token"],
-        "gameDirectory": str(GAME_DIR),
-        "launcherName": "CobbleverseLauncher",
-        "launcherVersion": LAUNCHER_VERSION,
-        "jvmArguments": [f"-Xmx{ram_gb}G", f"-Xms{min(ram_gb, 2)}G", *CONFIG.get("extra_jvm_args", [])],
-    }
-    if CONFIG.get("auto_join_server", True) and "CHANGE-ME" not in host:
-        options["quickPlayMultiplayer"] = f"{host}:{port}"
 
-    cmd = mll.command.get_minecraft_command(launch_version, str(MC_DIR), options)
-    # Use javaw on Windows so no black console window pops up.
-    if os.name == "nt" and cmd[0].lower().endswith("java.exe"):
-        javaw = cmd[0][:-8] + "javaw.exe"
-        if os.path.exists(javaw):
-            cmd[0] = javaw
-
-    log = open(DATA / "last_launch.log", "w", encoding="utf-8", errors="replace")
-    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-    subprocess.Popen(cmd, cwd=str(GAME_DIR), stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
-    ui.status("Minecraft is starting - have fun!")
+def ping_server(address: str, timeout: float = 4.0) -> dict:
+    host, port = split_address(address)
+    start = time.perf_counter()
+    with socket.create_connection((host, port), timeout=timeout) as s:
+        s.settimeout(timeout)
+        h = host.encode()
+        hs = b"\x00" + _varint(767) + _varint(len(h)) + h + struct.pack(">H", port) + _varint(1)
+        s.sendall(_varint(len(hs)) + hs + b"\x01\x00")
+        _read_varint(s)  # packet length
+        if _read_varint(s) != 0:
+            raise IOError("unexpected packet")
+        data = json.loads(_recv_exact(s, _read_varint(s)).decode("utf-8", "replace"))
+    players = data.get("players", {})
+    return {"online": True, "players": players.get("online", 0), "max": players.get("max", 0),
+            "names": [p.get("name") for p in players.get("sample", []) or []][:8],
+            "version": data.get("version", {}).get("name", ""),
+            "motd": re.sub(r"§.", "", _flatten_motd(data.get("description", ""))).strip(),
+            "ping": round((time.perf_counter() - start) * 1000)}
 
 
 # --------------------------------------------------------------------------- launcher self-update
@@ -393,13 +470,12 @@ def _vtuple(v: str) -> tuple:
 
 
 def check_launcher_update() -> dict | None:
-    """Return the latest GitHub release if it is newer than this launcher, else None."""
     repo = CONFIG.get("launcher_update_repo", "").strip()
     if not repo:
         return None
     r = session.get(f"https://api.github.com/repos/{repo}/releases/latest", timeout=30)
     if r.status_code == 404:
-        raise RuntimeError("No releases found on GitHub (the repo has none yet, or it is private).")
+        raise RuntimeError("No releases visible on GitHub (none yet, or the repo is private).")
     r.raise_for_status()
     rel = r.json()
     if _vtuple(rel["tag_name"]) <= _vtuple(LAUNCHER_VERSION):
@@ -410,165 +486,168 @@ def check_launcher_update() -> dict | None:
     return {"version": rel["tag_name"], "url": asset["browser_download_url"], "notes": rel.get("body") or ""}
 
 
-def apply_launcher_update(ui: "UI", info: dict) -> None:
-    """Download the new .exe, then let a tiny batch script swap it in once we exit."""
+def apply_launcher_update(ui: "Api", info: dict) -> None:
     if not getattr(sys, "frozen", False):
-        raise RuntimeError("Self-update only works from the built .exe (you're running launcher.py).")
+        raise RuntimeError("Self-update only works from the built .exe.")
     exe = Path(sys.executable)
     new = exe.with_name(exe.stem + ".new.exe")
-    ui.status(f"Downloading launcher {info['version']}...")
-    download([info["url"]], new)
+    ui.emit(status=f"Downloading launcher {info['version']}...", progress=0)
+    download([info["url"]], new, on_bytes=lambda d, t: ui.emit(progress=d / t))
     bat = exe.with_name("_update_launcher.bat")
-    bat.write_text(
-        "@echo off\r\n"
-        ":wait\r\n"
-        "timeout /t 1 /nobreak >nul\r\n"
-        f'move /y "{new}" "{exe}" >nul 2>&1 || goto wait\r\n'
-        f'start "" "{exe}"\r\n'
-        'del "%~f0"\r\n',
-        encoding="utf-8",
-    )
+    bat.write_text("@echo off\r\n:wait\r\ntimeout /t 1 /nobreak >nul\r\n"
+                   f'move /y "{new}" "{exe}" >nul 2>&1 || goto wait\r\n'
+                   f'start "" "{exe}"\r\ndel "%~f0"\r\n', encoding="utf-8")
     subprocess.Popen(["cmd", "/c", str(bat)], creationflags=subprocess.CREATE_NO_WINDOW)
-    ui.q.put(("quit", None))
+    ui.close()
 
 
-# --------------------------------------------------------------------------- UI
+def background_url() -> str | None:
+    """Drop background.jpg/png/webp next to the .exe (or in ui/) to use your own art."""
+    for folder in (app_dir(), bundled_dir() / "ui"):
+        for name, mime in (("background.jpg", "image/jpeg"), ("background.png", "image/png"),
+                           ("background.webp", "image/webp")):
+            p = folder / name
+            if p.exists():
+                return f"data:{mime};base64," + base64.b64encode(p.read_bytes()).decode()
+    return None
 
-BG, FG, ACCENT, MUTED = "#1e2230", "#f2f2f2", "#e4572e", "#9aa3b5"
 
+# --------------------------------------------------------------------------- JS bridge
 
-class UI:
+class Api:
+    """Public methods are callable from ui/app.js as window.pywebview.api.<name>()."""
+
     def __init__(self) -> None:
-        self.root = tk.Tk()
-        self.root.title(CONFIG.get("launcher_title", "Cobbleverse Launcher"))
-        self.root.geometry("520x360")
-        self.root.resizable(False, False)
-        self.root.configure(bg=BG)
-        icon = bundled_dir() / "icon.ico"
-        if icon.exists():
+        self._window = None
+        self._busy = threading.Lock()
+        self._versions_cache: list[dict] | None = None
+
+    def emit(self, **event) -> None:
+        """Push a status/progress event to the page."""
+        if self._window is not None:
+            self._window.evaluate_js(f"window.onLauncherEvent({json.dumps(event)})")
+
+    def _bg(self, fn, done_msg: str | None = None) -> bool:
+        if not self._busy.acquire(blocking=False):
+            return False
+
+        def run():
             try:
-                self.root.iconbitmap(str(icon))
-            except tk.TclError:
-                pass
+                fn()
+                self.emit(done=True, **({"status": done_msg} if done_msg else {}))
+            except Exception as e:  # noqa: BLE001
+                (DATA / "launcher_error.log").write_text(traceback.format_exc(), encoding="utf-8")
+                self.emit(done=True, error=str(e) or e.__class__.__name__)
+            finally:
+                self._busy.release()
 
-        self.q: queue.Queue = queue.Queue()
-        self.settings = read_json(SETTINGS_FILE, {"ram_gb": CONFIG.get("default_ram_gb", 6)})
-        self.busy = False
-        self.pending_updates = None
+        threading.Thread(target=run, daemon=True).start()
+        return True
 
-        style = ttk.Style(self.root)
-        style.theme_use("clam")
-        style.configure("TProgressbar", troughcolor="#2c3245", background=ACCENT, bordercolor=BG)
+    def _versions(self, refresh: bool = False) -> list[dict]:
+        if self._versions_cache is None or refresh:
+            self._versions_cache = list_modpack_versions()
+        return self._versions_cache
 
-        tk.Label(self.root, text=CONFIG.get("launcher_title", "Cobbleverse"), bg=BG, fg=FG,
-                 font=("Segoe UI", 22, "bold")).pack(pady=(22, 0))
-        tk.Label(self.root, text=f"{CONFIG['server_name']}  ·  {CONFIG['server_address']}",
-                 bg=BG, fg=MUTED, font=("Segoe UI", 10)).pack()
+    # state -----------------------------------------------------------------
+    def get_state(self) -> dict:
+        settings = read_json(SETTINGS_FILE, {})
+        installed = read_json(INSTALLED_FILE, {})
+        return {
+            "title": CONFIG.get("launcher_title", "Cobbleverse"),
+            "serverName": CONFIG.get("server_name", "Server"),
+            "address": CONFIG["server_address"],
+            "serverVersion": str(CONFIG.get("modpack_version", "latest")),
+            "installedVersion": installed.get("version_number"),
+            "minecraft": installed.get("minecraft"),
+            "launcherVersion": LAUNCHER_VERSION,
+            "ram": int(settings.get("ram_gb", CONFIG.get("default_ram_gb", 6))),
+            "ramMax": max(4, min(32, total_ram_gb() - 2)),
+            "engineInstalled": prism_exe() is not None,
+            "background": background_url(),
+        }
 
-        row = tk.Frame(self.root, bg=BG)
-        row.pack(pady=(20, 4))
-        self.account_lbl = tk.Label(row, text="", bg=BG, fg=FG, font=("Segoe UI", 10))
-        self.account_lbl.pack(side="left", padx=6)
-        self.account_btn = tk.Button(row, text="", command=self.on_account, relief="flat",
-                                     bg="#2c3245", fg=FG, activebackground="#3a415a",
-                                     activeforeground=FG, padx=10)
-        self.account_btn.pack(side="left")
+    def set_ram(self, gb) -> None:
+        s = read_json(SETTINGS_FILE, {})
+        s["ram_gb"] = int(gb)
+        write_json(SETTINGS_FILE, s)
 
-        ramrow = tk.Frame(self.root, bg=BG)
-        ramrow.pack(pady=4)
-        tk.Label(ramrow, text="Memory (GB):", bg=BG, fg=MUTED, font=("Segoe UI", 10)).pack(side="left")
-        self.ram = tk.IntVar(value=int(self.settings.get("ram_gb", 6)))
-        tk.Spinbox(ramrow, from_=3, to=32, width=4, textvariable=self.ram,
-                   command=self.save_settings).pack(side="left", padx=6)
-
-        self.play_btn = tk.Button(self.root, text="PLAY", command=self.on_play, font=("Segoe UI", 16, "bold"),
-                                  bg=ACCENT, fg="white", activebackground="#c8461f", activeforeground="white",
-                                  relief="flat", width=14, pady=4)
-        self.play_btn.pack(pady=(14, 10))
-
-        self.bar = ttk.Progressbar(self.root, length=440, mode="determinate")
-        self.bar.pack()
-        self.status_lbl = tk.Label(self.root, text="Ready", bg=BG, fg=MUTED, font=("Segoe UI", 9))
-        self.status_lbl.pack(pady=(6, 0))
-
-        foot = tk.Frame(self.root, bg=BG)
-        foot.pack(side="bottom", fill="x", pady=8, padx=10)
-        tk.Button(foot, text="Open game folder", command=self.open_folder, relief="flat", bg=BG, fg=MUTED,
-                  activebackground=BG, bd=0).pack(side="left")
-        self.update_btn = tk.Button(foot, text="Check for updates", command=self.on_check_updates, relief="flat",
-                                    bg=BG, fg=MUTED, activebackground=BG, bd=0)
-        self.update_btn.pack(side="left", padx=14)
-        tk.Label(foot, text=f"v{LAUNCHER_VERSION}", bg=BG, fg="#5c6479").pack(side="right")
-
-        self.refresh_account_label()
-        self.root.after(100, self.pump)
-
-    # thread-safe helpers ---------------------------------------------------
-    def status(self, text: str) -> None:
-        self.q.put(("status", text))
-
-    def progress(self, value: int, maximum: int) -> None:
-        self.q.put(("progress", (value, maximum)))
-
-    def lib_callback(self) -> dict:
-        state = {"max": 1}
-
-        def set_max(m):
-            state["max"] = max(int(m), 1)
-
-        return {"setStatus": lambda s: self.status(str(s)),
-                "setMax": set_max,
-                "setProgress": lambda v: self.progress(int(v), state["max"])}
-
-    def pump(self) -> None:
+    def server_status(self) -> dict:
         try:
-            while True:
-                kind, val = self.q.get_nowait()
-                if kind == "status":
-                    self.status_lbl.config(text=val[:90])
-                elif kind == "progress":
-                    v, m = val
-                    self.bar.config(maximum=m, value=v)
-                elif kind == "error":
-                    messagebox.showerror("Something went wrong", val)
-                elif kind == "updates":
-                    self.pending_updates = val
-                elif kind == "quit":
-                    self.root.destroy()
-                    return
-                elif kind == "done":
-                    self.set_busy(False)
-                    self.refresh_account_label()
-                    if self.pending_updates is not None:
-                        info, self.pending_updates = self.pending_updates, None
-                        self.show_updates(info)
-        except queue.Empty:
-            pass
-        self.root.after(100, self.pump)
+            return ping_server(CONFIG["server_address"])
+        except Exception as e:  # noqa: BLE001
+            return {"online": False, "error": str(e)}
+
+    def changelog(self) -> dict:
+        try:
+            installed = read_json(INSTALLED_FILE, {}).get("version_number")
+            v = find_version(self._versions(), installed or str(CONFIG.get("modpack_version", "latest")))
+            return {"version": v["version_number"], "date": (v.get("date_published") or "")[:10],
+                    "text": v.get("changelog") or "No patch notes for this version."}
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
 
     # actions ---------------------------------------------------------------
-    def set_busy(self, busy: bool) -> None:
-        self.busy = busy
-        state = "disabled" if busy else "normal"
-        self.play_btn.config(state=state)
-        self.account_btn.config(state=state)
-        self.update_btn.config(state=state)
+    def play(self) -> bool:
+        def work():
+            ram = int(read_json(SETTINGS_FILE, {}).get("ram_gb", CONFIG.get("default_ram_gb", 6)))
+            prepare_game(self)
+            configure_prism(ram)
+            exe = prism_exe()
+            if exe is None:
+                raise RuntimeError("Game engine missing - press Play again.")
+            args = [str(exe), "--launch", INSTANCE_ID]
+            if CONFIG.get("auto_join_server", True):
+                args += ["--server", CONFIG["server_address"]]
+            flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+            subprocess.Popen(args, cwd=str(exe.parent), creationflags=flags)
+            self.emit(status="Starting Minecraft...", progress=1, launched=True)
+        return self._bg(work)
 
-    def refresh_account_label(self) -> None:
-        acc = read_json(ACCOUNT_FILE, None)
-        if acc:
-            self.account_lbl.config(text=f"Signed in as {acc['name']}")
-            self.account_btn.config(text="Sign out")
-        else:
-            self.account_lbl.config(text="Not signed in")
-            self.account_btn.config(text="Sign in with Microsoft")
-
-    def save_settings(self) -> None:
+    def check_updates(self) -> dict:
+        out: dict = {"launcherVersion": LAUNCHER_VERSION,
+                     "installed": read_json(INSTALLED_FILE, {}).get("version_number"),
+                     "server": str(CONFIG.get("modpack_version", "latest")),
+                     "updateRepo": bool(CONFIG.get("launcher_update_repo", "").strip())}
         try:
-            self.settings["ram_gb"] = int(self.ram.get())
-        except (tk.TclError, ValueError):
-            return
-        write_json(SETTINGS_FILE, self.settings)
+            out["launcher"] = check_launcher_update()
+        except Exception as e:  # noqa: BLE001
+            out["launcherError"] = str(e)
+        try:
+            vs = self._versions(refresh=True)
+            out["versions"] = [{"id": v["id"], "number": v["version_number"],
+                                "date": (v.get("date_published") or "")[:10], "type": v.get("version_type")}
+                               for v in vs]
+            out["latest"] = find_version(vs, "latest")["version_number"]
+        except Exception as e:  # noqa: BLE001
+            out["modpackError"] = str(e)
+        try:
+            cur = read_json(PRISM_FILE, {}).get("version")
+            rel = latest_prism_release()
+            out["engine"] = {"installed": cur, "latest": rel["version"],
+                             "update": bool(cur) and _vtuple(rel["version"]) > _vtuple(cur)}
+        except Exception as e:  # noqa: BLE001
+            out["engineError"] = str(e)
+        return out
+
+    def install_version(self, version_id: str) -> bool:
+        def work():
+            v = next(x for x in self._versions() if x["id"] == version_id)
+            if prism_exe() is None:
+                install_prism(self)
+            install_modpack(self, v)
+        return self._bg(work, "Modpack updated")
+
+    def update_engine(self) -> bool:
+        return self._bg(lambda: install_prism(self), "Game engine updated")
+
+    def update_launcher(self) -> bool:
+        def work():
+            info = check_launcher_update()
+            if not info:
+                raise RuntimeError("You already have the newest launcher.")
+            apply_launcher_update(self, info)
+        return self._bg(work)
 
     def open_folder(self) -> None:
         if os.name == "nt":
@@ -576,153 +655,36 @@ class UI:
         else:
             webbrowser.open(GAME_DIR.as_uri())
 
-    def run_bg(self, fn) -> None:
-        if self.busy:
-            return
-        self.set_busy(True)
+    def minimize(self) -> None:
+        if self._window:
+            self._window.minimize()
 
-        def wrapper():
-            try:
-                fn()
-            except mll.exceptions.AzureAppNotPermitted:
-                self.q.put(("error", "Your Azure app isn't approved for Minecraft sign-in yet.\n\n"
-                                     "See README.md, step 1 (Mojang approval form)."))
-            except mll.exceptions.AccountNotOwnMinecraft:
-                self.q.put(("error", "This Microsoft account doesn't own Minecraft: Java Edition."))
-            except Exception as e:  # noqa: BLE001
-                traceback.print_exc()
-                (DATA / "launcher_error.log").write_text(traceback.format_exc(), encoding="utf-8")
-                self.q.put(("error", str(e) or e.__class__.__name__))
-                self.status("Error - see launcher_error.log in the game data folder")
-            finally:
-                self.q.put(("done", None))
+    def close(self) -> None:
+        if self._window:
+            self._window.destroy()
 
-        threading.Thread(target=wrapper, daemon=True).start()
 
-    def on_account(self) -> None:
-        if read_json(ACCOUNT_FILE, None):
-            ACCOUNT_FILE.unlink(missing_ok=True)
-            self.refresh_account_label()
-            self.status("Signed out")
-            return
+def main() -> None:
+    if "--selftest" in sys.argv:
+        # Used by the GitHub build to check the .exe has everything it needs.
+        import webview  # noqa: F401
+        if os.name == "nt":
+            import webview.platforms.winforms  # noqa: F401  (loads pythonnet + WebView2)
+        assert (bundled_dir() / "ui" / "index.html").exists(), "ui missing"
+        assert load_config()["server_address"]
+        sys.exit(0)
 
-        def work():
-            self.status("Waiting for Microsoft sign-in in your browser...")
-            acc = interactive_login()
-            self.status(f"Signed in as {acc['name']}")
-        self.run_bg(work)
-
-    def on_play(self) -> None:
-        self.save_settings()
-        ram = int(self.settings.get("ram_gb", 6))
-
-        def work():
-            self.status("Signing in...")
-            try:
-                account = refreshed_account()
-            except Exception:  # noqa: BLE001 - expired/revoked token
-                account = None
-            if account is None:
-                self.status("Waiting for Microsoft sign-in in your browser...")
-                account = interactive_login()
-            launch_version = prepare_game(self)
-            launch_game(self, account, launch_version, ram)
-        self.run_bg(work)
-
-    # updates (manual only) ------------------------------------------------
-    def on_check_updates(self) -> None:
-        def work():
-            self.status("Checking for updates...")
-            launcher = None
-            launcher_err = None
-            try:
-                launcher = check_launcher_update()
-            except Exception as e:  # noqa: BLE001 - modpack check should still work
-                launcher_err = str(e)
-            versions = list_modpack_versions()
-            self.q.put(("updates", {"launcher": launcher, "launcher_err": launcher_err,
-                                    "versions": versions}))
-            self.status("Update check finished")
-        self.run_bg(work)
-
-    def show_updates(self, info: dict) -> None:
-        installed = read_json(INSTALLED_FILE, {})
-        current = installed.get("version_number", "not installed")
-        server_ver = str(CONFIG.get("modpack_version", "latest"))
-        versions = info["versions"]
-        latest = find_version(versions, "latest")
-
-        win = tk.Toplevel(self.root)
-        win.title("Updates")
-        win.configure(bg=BG)
-        win.resizable(False, False)
-        win.transient(self.root)
-        win.grab_set()
-
-        def lbl(text, fg=FG, bold=False, pady=(2, 0)):
-            tk.Label(win, text=text, bg=BG, fg=fg, justify="left", wraplength=420,
-                     font=("Segoe UI", 10, "bold" if bold else "normal")).pack(anchor="w", padx=16, pady=pady)
-
-        def btn(text, cmd):
-            tk.Button(win, text=text, command=cmd, relief="flat", bg=ACCENT, fg="white",
-                      activebackground="#c8461f", activeforeground="white", padx=12, pady=3
-                      ).pack(anchor="w", padx=16, pady=(6, 0))
-
-        # Launcher -------------------------------------------------------------
-        lbl("Launcher", bold=True, pady=(14, 0))
-        if not CONFIG.get("launcher_update_repo", "").strip():
-            lbl("Self-update is not set up (launcher_update_repo in config.json).", MUTED)
-        elif info["launcher_err"]:
-            lbl(f"Couldn't check: {info['launcher_err']}", MUTED)
-        elif info["launcher"]:
-            new = info["launcher"]
-            lbl(f"Version {new['version']} is available (you have v{LAUNCHER_VERSION}).")
-            if new["notes"]:
-                lbl(new["notes"][:300], MUTED)
-
-            def do_launcher():
-                if messagebox.askyesno("Update launcher",
-                                       f"Download launcher {new['version']} and restart?", parent=win):
-                    win.destroy()
-                    self.run_bg(lambda: apply_launcher_update(self, new))
-            btn("Update launcher", do_launcher)
-        else:
-            lbl(f"You have the newest launcher (v{LAUNCHER_VERSION}).", MUTED)
-
-        # Modpack --------------------------------------------------------------
-        lbl("Cobbleverse modpack", bold=True, pady=(16, 0))
-        lbl(f"Installed: {current}     Server runs: {server_ver}     Newest: {latest['version_number']}", MUTED)
-        if current != "not installed" and _vtuple(latest["version_number"]) > _vtuple(current):
-            lbl("A newer Cobbleverse is out. Only update once the server is updated too, "
-                "or you won't be able to join.", "#f0b429")
-
-        names = [v["version_number"] + (" (server)" if v["version_number"] == server_ver else "")
-                 for v in versions]
-        default = next((i for i, v in enumerate(versions) if v["version_number"] == server_ver),
-                       versions.index(latest))
-        choice = ttk.Combobox(win, values=names, state="readonly", width=30)
-        choice.current(default)
-        choice.pack(anchor="w", padx=16, pady=(8, 0))
-
-        def do_modpack():
-            v = versions[choice.current()]
-            if v["version_number"] == current:
-                if not messagebox.askyesno("Reinstall", f"{current} is already installed. "
-                                           "Re-check and repair all files?", parent=win):
-                    return
-            elif v["version_number"] != server_ver and not messagebox.askyesno(
-                    "Different from server",
-                    f"The server runs {server_ver}, but you picked {v['version_number']}.\n"
-                    "You probably won't be able to join. Install anyway?", parent=win, icon="warning"):
-                return
-            win.destroy()
-            self.run_bg(lambda: install_modpack(self, v))
-        btn("Install selected version", do_modpack)
-        lbl("Close Minecraft before installing.", MUTED, pady=(4, 14))
-
-    def run(self) -> None:
-        self.root.mainloop()
+    import webview
+    api = Api()
+    window = webview.create_window(
+        CONFIG.get("launcher_title", "Cobbleverse Launcher"),
+        url=str(bundled_dir() / "ui" / "index.html"),
+        js_api=api, width=1040, height=640, resizable=False, frameless=True,
+        easy_drag=False, background_color="#070a14",
+    )
+    api._window = window
+    webview.start(private_mode=False, storage_path=str(DATA / "webview"))
 
 
 if __name__ == "__main__":
-    UI().run()
+    main()

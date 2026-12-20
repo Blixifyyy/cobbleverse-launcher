@@ -1,0 +1,231 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+let api = null;
+let state = null;
+let busy = false;
+
+/* ------------------------------------------------------------------ helpers */
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function toast(msg, kind = "info", ms = 5000) {
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.innerHTML = kind === "error" ? `<b>Something went wrong</b><br>${esc(msg)}` : esc(msg);
+  $("toasts").appendChild(el);
+  setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 260); }, ms);
+}
+
+/** Tiny, safe markdown: headings, lists, bold, italics, code, links. HTML is escaped first. */
+function markdown(md) {
+  const inline = (t) => esc(t)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[^*])\*([^*]+)\*/g, "$1<i>$2</i>")
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+  let html = "", inList = false;
+  for (const raw of String(md).split(/\r?\n/)) {
+    const line = raw.trimEnd();
+    const li = line.match(/^\s*[-*+]\s+(.*)/);
+    if (li) { if (!inList) { html += "<ul>"; inList = true; } html += `<li>${inline(li[1])}</li>`; continue; }
+    if (inList) { html += "</ul>"; inList = false; }
+    const h = line.match(/^(#{1,6})\s+(.*)/);
+    if (h) html += `<${h[1].length <= 2 ? "h3" : "h4"}>${inline(h[2])}</${h[1].length <= 2 ? "h3" : "h4"}>`;
+    else if (line.trim()) html += `<p>${inline(line)}</p>`;
+  }
+  return html + (inList ? "</ul>" : "");
+}
+
+/* ------------------------------------------------------------------ starfield */
+function stars() {
+  const c = $("stars"), ctx = c.getContext("2d");
+  const dpr = window.devicePixelRatio || 1;
+  let pts = [];
+  function resize() {
+    c.width = innerWidth * dpr; c.height = innerHeight * dpr;
+    pts = Array.from({ length: 140 }, () => ({
+      x: Math.random() * c.width, y: Math.random() * c.height * 0.75,
+      r: (Math.random() * 1.2 + 0.3) * dpr, p: Math.random() * Math.PI * 2, s: 0.5 + Math.random() * 1.5,
+    }));
+  }
+  function frame(t) {
+    ctx.clearRect(0, 0, c.width, c.height);
+    for (const s of pts) {
+      const a = 0.35 + 0.65 * Math.abs(Math.sin(s.p + t / 1000 * s.s * 0.6));
+      ctx.globalAlpha = a; ctx.fillStyle = "#fff";
+      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
+    }
+    requestAnimationFrame(frame);
+  }
+  addEventListener("resize", resize); resize(); requestAnimationFrame(frame);
+}
+
+/* ------------------------------------------------------------------ rendering */
+function renderState() {
+  document.title = state.title;
+  $("brand-title").textContent = state.title.toUpperCase();
+  $("server-name").textContent = state.serverName;
+  $("chip-pack").textContent = state.installedVersion || state.serverVersion;
+  $("chip-mc").textContent = state.minecraft || "1.21.1";
+  $("chip-addr").textContent = state.address;
+  $("about").textContent = `Version ${state.launcherVersion} · Sign-in by Prism Launcher`;
+  const ram = $("ram");
+  ram.max = state.ramMax; ram.value = Math.min(state.ram, state.ramMax);
+  syncRam();
+  if (state.background) { $("custom-bg").style.backgroundImage = `url(${state.background})`; $("custom-bg").classList.add("on"); }
+  if (!state.installedVersion) $("sub-line").textContent = "First PLAY downloads the modpack (a few GB)";
+  else $("sub-line").textContent = `Cobbleverse ${state.installedVersion}`;
+}
+
+function syncRam() {
+  const r = $("ram");
+  const p = ((r.value - r.min) / (r.max - r.min)) * 100;
+  r.style.setProperty("--p", p + "%");
+  $("ram-val").textContent = `${r.value} GB`;
+}
+
+async function refreshServer() {
+  const btn = $("btn-refresh");
+  btn.classList.add("spin"); setTimeout(() => btn.classList.remove("spin"), 450);
+  const s = await api.server_status();
+  const dot = $("status-dot");
+  dot.className = "pulse " + (s.online ? "on" : "off");
+  if (s.online) {
+    $("status-text").textContent = "Server online";
+    $("players").textContent = `${s.players}/${s.max}`;
+    $("ping").textContent = `${s.ping} ms`;
+    $("motd").textContent = s.motd || "";
+    $("names").innerHTML = (s.names || []).map((n) =>
+      `<span><img src="https://mc-heads.net/avatar/${encodeURIComponent(n)}/36" onerror="this.style.visibility='hidden'" alt="">${esc(n)}</span>`).join("");
+  } else {
+    $("status-text").textContent = "Server offline";
+    $("players").textContent = "–"; $("ping").textContent = "–";
+    $("motd").textContent = "Can't reach the server right now.";
+    $("names").innerHTML = "";
+  }
+}
+
+async function loadNotes() {
+  const n = await api.changelog();
+  if (n.error) { $("notes-body").innerHTML = `<p class="muted">Couldn't load patch notes.<br>${esc(n.error)}</p>`; return; }
+  $("notes-ver").textContent = `${n.version} · ${n.date}`;
+  $("notes-body").innerHTML = markdown(n.text);
+}
+
+/* ------------------------------------------------------------------ progress / events from Python */
+function setBusy(on) {
+  busy = on;
+  const play = $("btn-play");
+  play.classList.toggle("busy", on);
+  if (!on) play.classList.remove("indeterminate");
+  for (const id of ["btn-updates", "btn-settings"]) $(id).disabled = on;
+  $("play-label").innerHTML = on ? "WORKING…" : '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>PLAY';
+  if (!on) $("play-fill").style.width = "0";
+}
+
+window.onLauncherEvent = (ev) => {
+  if (ev.status) $("status-line").textContent = ev.status;
+  if ("progress" in ev) {
+    const play = $("btn-play");
+    if (ev.progress === null) play.classList.add("indeterminate");
+    else { play.classList.remove("indeterminate"); $("play-fill").style.width = `${Math.round(ev.progress * 100)}%`; }
+  }
+  if (ev.launched) {
+    const play = $("btn-play");
+    play.classList.add("launched");
+    $("play-label").textContent = "LAUNCHING";
+    $("sub-line").textContent = "First time? Sign in with Microsoft in the window that opens.";
+    setTimeout(() => play.classList.remove("launched"), 6000);
+  }
+  if (ev.done) {
+    setBusy(false);
+    if (ev.error) { toast(ev.error, "error", 9000); $("status-line").textContent = "Something went wrong"; }
+    api.get_state().then((s) => { state = s; renderState(); loadNotes(); });
+  }
+};
+
+/* ------------------------------------------------------------------ updates modal */
+async function openUpdates() {
+  $("updates").hidden = false;
+  $("updates-body").innerHTML = '<div class="spinner"></div>';
+  const u = await api.check_updates();
+  let html = "";
+
+  // Modpack
+  html += `<div class="upd"><div class="upd-head"><h3>Cobbleverse modpack</h3>`;
+  if (u.modpackError) {
+    html += `</div><p class="warn">Couldn't check: ${esc(u.modpackError)}</p></div>`;
+  } else {
+    const newer = u.installed && u.latest !== u.installed;
+    html += `<span class="pill ${newer ? "new" : "good"}">${newer ? "Newer version out" : "Up to date"}</span></div>`;
+    html += `<p>Installed <b>${esc(u.installed || "—")}</b> · Server runs <b>${esc(u.server)}</b> · Newest <b>${esc(u.latest)}</b></p>`;
+    if (newer) html += `<p class="warn">Only update after the server has been updated, or you won't be able to join.</p>`;
+    const opts = u.versions.map((v) =>
+      `<option value="${esc(v.id)}" ${v.number === u.server ? "selected" : ""}>${esc(v.number)}${v.number === u.server ? "  (server)" : ""}${v.number === u.installed ? "  (installed)" : ""}  ·  ${esc(v.date)}</option>`).join("");
+    html += `<div class="row"><select id="ver-select">${opts}</select><button class="btn" id="btn-install">Install</button></div>`;
+    html += `</div>`;
+  }
+
+  // Launcher
+  html += `<div class="upd"><div class="upd-head"><h3>Launcher</h3>`;
+  if (!u.updateRepo) html += `<span class="pill">Off</span></div><p>Self-update isn't set up in config.json.</p></div>`;
+  else if (u.launcherError) html += `<span class="pill">Unavailable</span></div><p>${esc(u.launcherError)}</p></div>`;
+  else if (u.launcher) html += `<span class="pill new">${esc(u.launcher.version)} available</span></div><p>You have v${esc(u.launcherVersion)}.</p><div class="row"><button class="btn" id="btn-upd-launcher">Update &amp; restart</button></div></div>`;
+  else html += `<span class="pill good">Up to date</span></div><p>v${esc(u.launcherVersion)}</p></div>`;
+
+  // Engine
+  html += `<div class="upd"><div class="upd-head"><h3>Game engine <span class="muted small">(Prism Launcher)</span></h3>`;
+  if (u.engineError) html += `<span class="pill">Unavailable</span></div><p>${esc(u.engineError)}</p></div>`;
+  else if (!u.engine.installed) html += `<span class="pill">Not installed</span></div><p>Installed automatically on first PLAY.</p></div>`;
+  else if (u.engine.update) html += `<span class="pill new">${esc(u.engine.latest)} available</span></div><p>You have ${esc(u.engine.installed)}.</p><div class="row"><button class="btn secondary" id="btn-upd-engine">Update engine</button></div></div>`;
+  else html += `<span class="pill good">Up to date</span></div><p>${esc(u.engine.installed)}</p></div>`;
+
+  html += `<p class="muted small">Close Minecraft before installing updates.</p>`;
+  $("updates-body").innerHTML = html;
+
+  $("btn-install")?.addEventListener("click", async () => {
+    const sel = $("ver-select");
+    const chosen = u.versions.find((v) => v.id === sel.value);
+    if (chosen.number !== u.server &&
+        !confirm(`The server runs ${u.server}, but you picked ${chosen.number}.\nYou probably won't be able to join. Install anyway?`)) return;
+    closeOverlays(); setBusy(true);
+    await api.install_version(chosen.id);
+  });
+  $("btn-upd-launcher")?.addEventListener("click", async () => { closeOverlays(); setBusy(true); await api.update_launcher(); });
+  $("btn-upd-engine")?.addEventListener("click", async () => { closeOverlays(); setBusy(true); await api.update_engine(); });
+}
+
+function closeOverlays() { for (const o of document.querySelectorAll(".overlay")) o.hidden = true; }
+
+/* ------------------------------------------------------------------ wiring */
+async function init() {
+  api = window.pywebview.api;
+  state = await api.get_state();
+  renderState();
+  refreshServer();
+  loadNotes();
+  setInterval(refreshServer, 30000);
+
+  $("btn-play").addEventListener("click", async () => {
+    if (busy) return;
+    setBusy(true);
+    $("status-line").textContent = "Getting ready…";
+    if (!(await api.play())) setBusy(false);
+  });
+  $("btn-refresh").addEventListener("click", refreshServer);
+  $("btn-folder").addEventListener("click", () => api.open_folder());
+  $("btn-min").addEventListener("click", () => api.minimize());
+  $("btn-close").addEventListener("click", () => api.close());
+  $("btn-settings").addEventListener("click", () => { $("settings").hidden = false; });
+  $("btn-updates").addEventListener("click", openUpdates);
+  $("ram").addEventListener("input", syncRam);
+  $("ram").addEventListener("change", (e) => api.set_ram(e.target.value));
+  for (const o of document.querySelectorAll(".overlay")) {
+    o.addEventListener("click", (e) => { if (e.target === o || e.target.closest("[data-close]")) o.hidden = true; });
+  }
+  addEventListener("keydown", (e) => { if (e.key === "Escape") closeOverlays(); });
+}
+
+stars();
+if (window.pywebview?.api) init();
+else window.addEventListener("pywebviewready", init);

@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cobbleverse Launcher</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Scenery -->
+  <div class="scene" aria-hidden="true">
+    <div class="sky"></div>
+    <div id="custom-bg" class="custom-bg"></div>
+    <canvas id="stars"></canvas>
+    <div class="aurora a1"></div><div class="aurora a2"></div><div class="aurora a3"></div>
+    <svg class="hills" viewBox="0 0 1040 220" preserveAspectRatio="none">
+      <path class="h1" d="M0 120h40v-16h48v24h56v-32h40v16h64v-40h48v24h72v-16h40v32h56v-24h64v-24h48v40h56v-16h72v24h40v-32h56v16h48v-24h72v40h40v-16h40V220H0z"/>
+      <path class="h2" d="M0 160h56v-16h64v24h48v-24h72v16h40v-32h64v24h56v-16h48v32h72v-24h40v16h64v-32h56v24h48v-16h56v24h72v-32h48v24h40V220H0z"/>
+      <path class="h3" d="M0 196h72v-12h56v8h64v-16h48v12h80v-8h56v16h40v-12h72v8h64v-16h48v12h56v-8h72v16h48v-12h64v8h48v-12h52V220H0z"/>
+    </svg>
+    <div class="vignette"></div>
+  </div>
+
+  <!-- Title bar -->
+  <header class="titlebar pywebview-drag-region">
+    <div class="brand pywebview-drag-region">
+      <svg class="mark" viewBox="0 0 32 32"><defs><linearGradient id="mg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffb36b"/><stop offset="1" stop-color="#ff4d6d"/></linearGradient></defs><path d="M16 2l12 7v14l-12 7L4 23V9z" fill="url(#mg)"/><path d="M16 9l6 3.5v7L16 23l-6-3.5v-7z" fill="#0b1020" opacity=".55"/></svg>
+      <span id="brand-title">COBBLEVERSE</span>
+    </div>
+    <div class="winbtns">
+      <button id="btn-min" title="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>
+      <button id="btn-close" class="close" title="Close"><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6"/></svg></button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- Left: hero + server -->
+    <section class="hero">
+      <p class="eyebrow">Private server</p>
+      <h1 id="server-name">Cobbleverse</h1>
+      <div class="chips">
+        <span class="chip"><i class="dot-accent"></i>Modpack <b id="chip-pack">—</b></span>
+        <span class="chip">Minecraft <b id="chip-mc">—</b></span>
+        <span class="chip mono" id="chip-addr">—</span>
+      </div>
+
+      <div class="card server" id="server-card">
+        <div class="server-top">
+          <div class="status"><span class="pulse" id="status-dot"></span><span id="status-text">Checking server…</span></div>
+          <button class="icon-btn" id="btn-refresh" title="Refresh"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg></button>
+        </div>
+        <div class="server-stats">
+          <div><span class="big" id="players">–</span><span class="label">players online</span></div>
+          <div><span class="big" id="ping">–</span><span class="label">ping</span></div>
+        </div>
+        <p class="motd" id="motd"></p>
+        <div class="names" id="names"></div>
+      </div>
+    </section>
+
+    <!-- Right: patch notes -->
+    <aside class="card notes">
+      <div class="notes-head">
+        <h2>Patch notes</h2>
+        <span class="muted" id="notes-ver"></span>
+      </div>
+      <div class="notes-body" id="notes-body"><div class="skeleton"></div><div class="skeleton s2"></div><div class="skeleton s3"></div></div>
+    </aside>
+  </main>
+
+  <!-- Bottom bar -->
+  <footer class="dock">
+    <div class="dock-left">
+      <button class="ghost" id="btn-settings"><svg viewBox="0 0 24 24"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button>
+      <button class="ghost" id="btn-updates"><svg viewBox="0 0 24 24"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg>Updates<span class="badge" id="upd-badge" hidden></span></button>
+      <button class="ghost" id="btn-folder"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Game folder</button>
+    </div>
+    <div class="dock-right">
+      <div class="play-status">
+        <span id="status-line">Ready to play</span>
+        <span class="muted small" id="sub-line"></span>
+      </div>
+      <button class="play" id="btn-play">
+        <span class="fill" id="play-fill"></span>
+        <span class="play-label" id="play-label"><svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>PLAY</span>
+      </button>
+    </div>
+  </footer>
+
+  <!-- Settings drawer -->
+  <div class="overlay" id="settings" hidden>
+    <div class="panel">
+      <div class="panel-head"><h2>Settings</h2><button class="icon-btn" data-close><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6"/></svg></button></div>
+      <label class="field">
+        <span>Memory <b id="ram-val">6 GB</b></span>
+        <input type="range" id="ram" min="3" max="16" step="1">
+        <small class="muted">Cobbleverse runs well with 6–8 GB. Leave some for Windows.</small>
+      </label>
+      <div class="field">
+        <span>Launcher</span>
+        <small class="muted" id="about"></small>
+      </div>
+    </div>
+  </div>
+
+  <!-- Updates modal -->
+  <div class="overlay" id="updates" hidden>
+    <div class="panel wide">
+      <div class="panel-head"><h2>Updates</h2><button class="icon-btn" data-close><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6"/></svg></button></div>
+      <div id="updates-body"><div class="spinner"></div></div>
+    </div>
+  </div>
+
+  <div class="toasts" id="toasts"></div>
+  <script src="app.js"></script>
+</body>
+</html>

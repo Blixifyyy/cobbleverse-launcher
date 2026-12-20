@@ -32,7 +32,7 @@ jobs:
         run: |
           pip install -r requirements.txt
           $icon = @()
-          if (Test-Path icon.ico) { $icon = @("--icon", "icon.ico") }
+          if (Test-Path ui/icon.ico) { $icon = @("--icon", "ui/icon.ico") }
           pyinstaller --noconfirm --onefile --windowed --name CobbleverseLauncher `
             --add-data "config.json;." --add-data "ui;ui" @icon `
             --collect-all webview launcher.py
@@ -43,6 +43,16 @@ jobs:
           $p = Start-Process dist\CobbleverseLauncher.exe -ArgumentList "--selftest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Self-test failed with exit code $($p.ExitCode)" }
           "Self-test passed"
+
+      - name: Self-test restart after update
+        shell: pwsh
+        run: |
+          $marker = Join-Path $env:RUNNER_TEMP "restart-ok.txt"
+          $p = Start-Process dist\CobbleverseLauncher.exe -ArgumentList "--selftest-restart", "`"$marker`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Restart self-test: first copy failed ($($p.ExitCode))" }
+          for ($i = 0; $i -lt 30 -and -not (Test-Path $marker); $i++) { Start-Sleep 1 }
+          if (-not (Test-Path $marker)) { throw "Restart self-test failed: the relaunched copy did not start" }
+          "Restart self-test passed"
 
       - uses: actions/upload-artifact@v4
         with:

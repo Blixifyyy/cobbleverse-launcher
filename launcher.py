@@ -35,7 +35,7 @@ from pathlib import Path
 
 import requests
 
-LAUNCHER_VERSION = "2.2.0"
+LAUNCHER_VERSION = "2.2.1"
 USER_AGENT = f"CobbleverseLauncher/{LAUNCHER_VERSION} (private launcher)"
 MODRINTH_API = "https://api.modrinth.com/v2"
 PRISM_REPO = "PrismLauncher/PrismLauncher"
@@ -739,6 +739,15 @@ def check_launcher_update(rel: dict | None = None) -> dict | None:
 
 # --------------------------------------------------------------------------- config.json sync
 
+def fresh_env() -> dict:
+    """Environment for starting a separate program. Without this, a new copy of this .exe inherits
+    PyInstaller's settings from the old one and tries to use its temp folder, which is deleted
+    when the old copy closes -> Python error on start."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI_") and k != "_MEIPASS2"}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
 def config_path() -> Path:
     """The config.json the launcher reads first (next to the .exe)."""
     return app_dir() / "config.json"
@@ -796,11 +805,19 @@ def apply_launcher_update(ui: "Api", info: dict, rel: dict | None = None) -> Non
         ui.emit(status="Updating server settings...")
         apply_config(cfg["config"])
     bat = exe.with_name("_update_launcher.bat")
-    bat.write_text("@echo off\r\n:wait\r\ntimeout /t 1 /nobreak >nul\r\n"
-                   f'move /y "{new}" "{exe}" >nul 2>&1 || goto wait\r\n'
-                   f'start "" "{exe}"\r\ndel "%~f0"\r\n', encoding="utf-8")
-    subprocess.Popen(["cmd", "/c", str(bat)], creationflags=subprocess.CREATE_NO_WINDOW)
+    restart_via_batch(exe, f'move /y "{new}" "{exe}" >nul 2>&1 || goto wait')
     ui.close()
+
+
+def restart_via_batch(exe: Path, swap_cmd: str = "", args: str = "") -> None:
+    """Wait for this copy to exit, optionally swap the .exe, then start a fresh copy."""
+    bat = exe.with_name("_update_launcher.bat")
+    bat.write_text("@echo off\r\n:wait\r\nping -n 2 127.0.0.1 >nul\r\n"
+                   + (swap_cmd + "\r\n" if swap_cmd else "")
+                   + "ping -n 3 127.0.0.1 >nul\r\n"
+                   + f'start "" /d "{exe.parent}" "{exe}" {args}\r\ndel "%~f0"\r\n', encoding="utf-8")
+    subprocess.Popen(["cmd", "/c", str(bat)], env=fresh_env(), cwd=str(exe.parent),
+                     creationflags=subprocess.CREATE_NO_WINDOW)
 
 
 def background_url() -> str | None:
@@ -902,7 +919,7 @@ class Api:
             if CONFIG.get("auto_join_server", True):
                 args += ["--server", CONFIG["server_address"]]
             flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-            subprocess.Popen(args, cwd=str(exe.parent), creationflags=flags)
+            subprocess.Popen(args, cwd=str(exe.parent), env=fresh_env(), creationflags=flags)
             self.emit(status="Starting Minecraft...", progress=1, launched=True)
         return self._bg(work)
 
@@ -1036,6 +1053,17 @@ class Api:
 
 
 def main() -> None:
+    if "--selftest-restart" in sys.argv:
+        # CI: restart exactly like an update does, then exit; the new copy writes a marker file.
+        marker = sys.argv[sys.argv.index("--selftest-restart") + 1]
+        restart_via_batch(Path(sys.executable), args=f'--selftest-mark "{marker}"')
+        sys.exit(0)
+    if "--selftest-mark" in sys.argv:
+        import webview  # noqa: F401
+        if os.name == "nt":
+            import webview.platforms.winforms  # noqa: F401
+        Path(sys.argv[sys.argv.index("--selftest-mark") + 1]).write_text("ok", encoding="utf-8")
+        sys.exit(0)
     if "--selftest" in sys.argv:
         # Used by the GitHub build to check the .exe has everything it needs.
         import webview  # noqa: F401
@@ -1054,7 +1082,9 @@ def main() -> None:
         easy_drag=False, background_color="#070a14",
     )
     api._window = window
-    webview.start(private_mode=False, storage_path=str(DATA / "webview"))
+    icon = bundled_dir() / "ui" / "icon.ico"
+    webview.start(private_mode=False, storage_path=str(DATA / "webview"),
+                  icon=str(icon) if icon.exists() else None)
 
 
 if __name__ == "__main__":

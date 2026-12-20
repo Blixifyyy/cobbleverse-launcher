@@ -63,7 +63,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   display: flex; align-items: center; justify-content: space-between;
 }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .22em; font-size: 12px; color: #dfe4f7; }
-.mark { width: 22px; height: 22px; stroke: none; filter: drop-shadow(0 0 10px rgba(255, 107, 74, .5)); }
+.mark { width: 24px; height: 24px; object-fit: contain; filter: drop-shadow(0 0 8px rgba(80, 140, 255, .45)); }
 .winbtns { display: flex; gap: 2px; }
 .winbtns button { width: 42px; height: 32px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); transition: background .15s, color .15s; }
 .winbtns button:hover { background: rgba(255,255,255,.08); color: var(--ink); }

@@ -7,7 +7,7 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt || goto :err
 
 set ICON=
-if exist icon.ico set ICON=--icon icon.ico
+if exist ui\icon.ico set ICON=--icon ui\icon.ico
 
 pyinstaller --noconfirm --onefile --windowed --name CobbleverseLauncher ^
   --add-data "config.json;." --add-data "ui;ui" %ICON% ^

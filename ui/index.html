@@ -96,6 +96,11 @@
         <input type="range" id="ram" min="3" max="16" step="1">
         <small class="muted">Cobbleverse runs well with 6–8 GB. Leave some for Windows.</small>
       </label>
+      <div class="field" id="music-field">
+        <span>Music <label class="switch"><input type="checkbox" id="music-on"><i></i></label></span>
+        <input type="range" id="music-vol" min="0" max="100" step="1">
+        <small class="muted" id="music-hint">Plays while the launcher is open and stops when you press PLAY.</small>
+      </div>
       <div class="field">
         <span>Already play Cobbleverse elsewhere?</span>
         <small class="muted">Bring over worlds, keybinds, maps and screenshots from Modrinth App, Prism, CurseForge and others.</small>
@@ -124,6 +129,7 @@
     </div>
   </div>
 
+  <audio id="music" loop preload="auto"></audio>
   <div class="toasts" id="toasts"></div>
   <script src="app.js"></script>
 </body>

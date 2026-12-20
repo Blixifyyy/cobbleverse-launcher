@@ -31,10 +31,15 @@ jobs:
         shell: pwsh
         run: |
           pip install -r requirements.txt
+          # Rebuild PyInstaller's bootloader from source: antivirus often flags the prebuilt one,
+          # because the same file is shared by every PyInstaller app (including malware).
+          $env:PYINSTALLER_COMPILE_BOOTLOADER = "1"
+          pip install --force-reinstall --no-deps --no-binary pyinstaller pyinstaller
+          python tools/make_version_info.py
           $icon = @()
           if (Test-Path ui/icon.ico) { $icon = @("--icon", "ui/icon.ico") }
           pyinstaller --noconfirm --onefile --windowed --name CobbleverseLauncher `
-            --add-data "config.json;." --add-data "ui;ui" @icon `
+            --add-data "config.json;." --add-data "ui;ui" @icon --version-file file_version_info.txt `
             --collect-all webview launcher.py
 
       - name: Self-test the built exe
@@ -46,6 +51,7 @@ jobs:
 
       - name: Self-test restart after update
         shell: pwsh
+        timeout-minutes: 3   # a broken restart shows an error dialog and hangs, so fail fast
         run: |
           $marker = Join-Path $env:RUNNER_TEMP "restart-ok.txt"
           $p = Start-Process dist\CobbleverseLauncher.exe -ArgumentList "--selftest-restart", "`"$marker`"" -Wait -PassThru

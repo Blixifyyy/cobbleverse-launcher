@@ -35,7 +35,7 @@ from pathlib import Path
 
 import requests
 
-LAUNCHER_VERSION = "2.2.1"
+LAUNCHER_VERSION = "2.3.0"
 USER_AGENT = f"CobbleverseLauncher/{LAUNCHER_VERSION} (private launcher)"
 MODRINTH_API = "https://api.modrinth.com/v2"
 PRISM_REPO = "PrismLauncher/PrismLauncher"
@@ -743,7 +743,8 @@ def fresh_env() -> dict:
     """Environment for starting a separate program. Without this, a new copy of this .exe inherits
     PyInstaller's settings from the old one and tries to use its temp folder, which is deleted
     when the old copy closes -> Python error on start."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI_") and k != "_MEIPASS2"}
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("_PYI_") and k not in ("_MEIPASS2", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")}
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     return env
 
@@ -820,6 +821,29 @@ def restart_via_batch(exe: Path, swap_cmd: str = "", args: str = "") -> None:
                      creationflags=subprocess.CREATE_NO_WINDOW)
 
 
+MUSIC_NAMES = ("music.ogg", "music.opus", "music.mp3", "music.m4a", "music.webm")
+
+
+def prepare_music() -> str | None:
+    """Put the player's own music file (next to the .exe) where the page can play it.
+    Nothing is bundled: whoever runs the launcher supplies their own track."""
+    for name in MUSIC_NAMES:
+        src = app_dir() / name
+        if src.is_file():
+            dest = bundled_dir() / "ui" / name
+            try:
+                if src.resolve() != dest.resolve():
+                    if not dest.exists() or dest.stat().st_size != src.stat().st_size:
+                        shutil.copyfile(src, dest)
+                return name
+            except OSError:
+                return None
+    for name in MUSIC_NAMES:  # e.g. running from source with ui/music.ogg
+        if (bundled_dir() / "ui" / name).is_file():
+            return name
+    return None
+
+
 def background_url() -> str | None:
     """Drop background.jpg/png/webp next to the .exe (or in ui/) to use your own art."""
     for folder in (app_dir(), bundled_dir() / "ui"):
@@ -884,7 +908,16 @@ class Api:
             "ramMax": max(4, min(32, total_ram_gb() - 2)),
             "engineInstalled": prism_exe() is not None,
             "background": background_url(),
+            "music": prepare_music(),
+            "musicEnabled": bool(settings.get("music_enabled", True)),
+            "musicVolume": float(settings.get("music_volume", 0.35)),
         }
+
+    def set_music(self, enabled, volume) -> None:
+        s = read_json(SETTINGS_FILE, {})
+        s["music_enabled"] = bool(enabled)
+        s["music_volume"] = max(0.0, min(1.0, float(volume)))
+        write_json(SETTINGS_FILE, s)
 
     def set_ram(self, gb) -> None:
         s = read_json(SETTINGS_FILE, {})
@@ -1073,6 +1106,10 @@ def main() -> None:
         assert load_config()["server_address"]
         sys.exit(0)
 
+    # Let the ambient music start without a click first.
+    os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+        os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "") + " --autoplay-policy=no-user-gesture-required"
+    ).strip()
     import webview
     api = Api()
     window = webview.create_window(

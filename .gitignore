@@ -3,3 +3,8 @@ build/
 dist/
 *.spec
 __pycache__/
+
+# Your own background music stays on your PC (not committed)
+music.*
+ui/music.*
+file_version_info.txt

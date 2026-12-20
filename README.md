@@ -43,6 +43,9 @@ Download `CobbleverseLauncher.exe` and `config.json` from the
 [Releases page](https://github.com/Blixifyyy/cobbleverse-launcher/releases) and keep them in the same folder.
 
 > Windows SmartScreen may warn about an unsigned .exe the first time: *More info → Run anyway*.
+> Some antivirus programs flag unsigned PyInstaller apps as a false positive. The build compiles PyInstaller's
+> bootloader from source and adds proper file details to reduce this. If it still happens, restore the file and
+> [report it to Microsoft as a false positive](https://www.microsoft.com/en-us/wdsi/filesubmission).
 > The window uses Microsoft Edge WebView2, which Windows 10/11 already has.
 
 ## `config.json`
@@ -54,6 +57,10 @@ Download `CobbleverseLauncher.exe` and `config.json` from the
 | `auto_join_server` | `true` = join the server on launch, `false` = open the main menu |
 | `launcher_update_repo` | GitHub repo the launcher checks for its own updates |
 | `default_ram_gb` | Starting memory (also adjustable in Settings) |
+
+**Background music:** put a `music.ogg` (or `.mp3` / `.m4a`) next to the .exe. It plays on a loop while the
+launcher is open and fades out when you press PLAY. Turn it on/off and set the volume in **Settings**.
+Music isn't included in the download. Each player adds their own file (keeps copyrighted tracks out of this public repo).
 
 **Custom background:** put a `background.jpg` (or `.png` / `.webp`) next to the .exe, e.g. a screenshot of your base.
 

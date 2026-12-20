@@ -5,12 +5,13 @@ python -m venv .venv || goto :err
 call .venv\Scripts\activate.bat
 python -m pip install --upgrade pip
 pip install -r requirements.txt || goto :err
+python tools\make_version_info.py || goto :err
 
 set ICON=
 if exist ui\icon.ico set ICON=--icon ui\icon.ico
 
 pyinstaller --noconfirm --onefile --windowed --name CobbleverseLauncher ^
-  --add-data "config.json;." --add-data "ui;ui" %ICON% ^
+  --add-data "config.json;." --add-data "ui;ui" %ICON% --version-file file_version_info.txt ^
   --collect-all webview ^
   launcher.py || goto :err
 

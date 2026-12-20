@@ -60,6 +60,51 @@ function stars() {
   addEventListener("resize", resize); resize(); requestAnimationFrame(frame);
 }
 
+/* ------------------------------------------------------------------ ambient music */
+const music = {
+  el: null, fadeTimer: null, stopped: false,
+  target() { return state.musicVolume; },
+  fade(to, ms, then) {
+    clearInterval(this.fadeTimer);
+    const el = this.el, from = el.volume, steps = Math.max(1, Math.round(ms / 50));
+    let i = 0;
+    this.fadeTimer = setInterval(() => {
+      i++; el.volume = Math.min(1, Math.max(0, from + (to - from) * (i / steps)));
+      if (i >= steps) { clearInterval(this.fadeTimer); then && then(); }
+    }, 50);
+  },
+  start() {
+    if (!state.music || !state.musicEnabled || this.stopped) return;
+    const el = this.el;
+    if (!el.src) el.src = state.music;
+    el.volume = 0;
+    const p = el.play();
+    const go = () => this.fade(this.target(), 2500);
+    if (p && p.then) {
+      p.then(go).catch(() => {
+        // Autoplay blocked: start on the first click or key press instead.
+        const once = () => { removeEventListener("pointerdown", once); removeEventListener("keydown", once);
+          if (!this.stopped && state.musicEnabled) el.play().then(go).catch(() => {}); };
+        addEventListener("pointerdown", once); addEventListener("keydown", once);
+      });
+    } else go();
+  },
+  pause(ms = 600) { if (!this.el.paused) this.fade(0, ms, () => this.el.pause()); },
+  stopForGame() { this.stopped = true; this.pause(1500); },
+};
+
+function syncMusicUi() {
+  const on = $("music-on"), vol = $("music-vol");
+  const has = !!state.music;
+  on.disabled = !has; vol.disabled = !has || !state.musicEnabled;
+  on.checked = has && state.musicEnabled;
+  vol.value = Math.round(state.musicVolume * 100);
+  vol.style.setProperty("--p", vol.value + "%");
+  $("music-hint").textContent = has
+    ? "Plays while the launcher is open and stops when you press PLAY."
+    : "Put a music.ogg or music.mp3 next to the launcher .exe to get background music.";
+}
+
 /* ------------------------------------------------------------------ rendering */
 function renderState() {
   document.title = state.title;
@@ -278,6 +323,9 @@ async function init() {
   api = window.pywebview.api;
   state = await api.get_state();
   renderState();
+  music.el = $("music");
+  syncMusicUi();
+  music.start();
   refreshServer();
   loadNotes();
   setInterval(refreshServer, 30000);
@@ -285,6 +333,7 @@ async function init() {
 
   $("btn-play").addEventListener("click", async () => {
     if (busy) return;
+    music.stopForGame();
     setBusy(true);
     $("status-line").textContent = "Getting ready…";
     if (!(await api.play())) setBusy(false);
@@ -297,6 +346,18 @@ async function init() {
   $("btn-updates").addEventListener("click", openUpdates);
   $("btn-import").addEventListener("click", () => openImport(false));
   $("ram").addEventListener("input", syncRam);
+  $("music-on").addEventListener("change", (e) => {
+    state.musicEnabled = e.target.checked;
+    syncMusicUi();
+    api.set_music(state.musicEnabled, state.musicVolume);
+    if (state.musicEnabled) { music.stopped = false; music.start(); } else music.pause();
+  });
+  $("music-vol").addEventListener("input", (e) => {
+    state.musicVolume = e.target.value / 100;
+    e.target.style.setProperty("--p", e.target.value + "%");
+    if (!music.el.paused) { clearInterval(music.fadeTimer); music.el.volume = state.musicVolume; }
+  });
+  $("music-vol").addEventListener("change", () => api.set_music(state.musicEnabled, state.musicVolume));
   $("ram").addEventListener("change", (e) => api.set_ram(e.target.value));
   for (const o of document.querySelectorAll(".overlay")) {
     o.addEventListener("click", (e) => { if (e.target === o || e.target.closest("[data-close]")) o.hidden = true; });

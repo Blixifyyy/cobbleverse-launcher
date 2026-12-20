@@ -1,0 +1,54 @@
+# Builds CobbleverseLauncher.exe on Windows and attaches it to a GitHub Release
+# whenever you push a tag like v1.0.1. The launcher's "Check for updates" reads these releases.
+name: Build & release launcher
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check tag matches LAUNCHER_VERSION
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path launcher.py -Pattern 'LAUNCHER_VERSION = "(.+)"').Matches[0].Groups[1].Value
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} != LAUNCHER_VERSION $v in launcher.py" }
+
+      - name: Build exe
+        shell: pwsh
+        run: |
+          pip install -r requirements.txt
+          $icon = @()
+          if (Test-Path icon.ico) { $icon = @("--icon", "icon.ico", "--add-data", "icon.ico;.") }
+          pyinstaller --noconfirm --onefile --windowed --name CobbleverseLauncher `
+            --add-data "config.json;." @icon `
+            --collect-data minecraft_launcher_lib launcher.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CobbleverseLauncher
+          path: |
+            dist/CobbleverseLauncher.exe
+            config.json
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/CobbleverseLauncher.exe
+            config.json
+          generate_release_notes: true

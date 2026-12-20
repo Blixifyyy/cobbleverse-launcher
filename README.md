@@ -20,6 +20,19 @@ Prism is a popular open-source launcher that already has that approval.
 
 Everything lives in `%APPDATA%\CobbleverseLauncher` (Prism in `prism\`, the game in `prism\instances\cobbleverse\minecraft\`).
 
+## Already have Cobbleverse in another launcher?
+
+On first start the launcher looks for existing Cobbleverse installs in **Modrinth App, Prism Launcher,
+PolyMC, CurseForge, GDLauncher, ATLauncher** and **Minecraft Launcher** profiles. If it finds one, it offers to import it:
+
+* Copies over worlds, keybinds and video settings, map data and waypoints (JourneyMap, Xaero),
+  screenshots, and resource and shader packs. Nothing already in this launcher gets overwritten.
+* Reuses mod files that are identical to the server's modpack version, so most of the download is skipped.
+  Mods are matched by checksum, so you still end up with exactly the server's version.
+* Your other launcher's install is only read, never changed.
+
+You can run it again any time from **Settings → Import from another launcher**.
+
 ## Getting the launcher
 
 Download `CobbleverseLauncher.exe` and `config.json` from the

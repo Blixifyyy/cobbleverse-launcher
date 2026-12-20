@@ -195,6 +195,59 @@ async function openUpdates() {
   $("btn-upd-engine")?.addEventListener("click", async () => { closeOverlays(); setBusy(true); await api.update_engine(); });
 }
 
+/* ------------------------------------------------------------------ import from other launchers */
+async function openImport(auto = false) {
+  const info = await api.find_imports();
+  if (auto && (info.dismissed || !info.installs.length)) return;
+  closeOverlays();
+  $("import").hidden = false;
+  $("import-title").textContent = info.installs.length ? "Found Cobbleverse on this PC" : "Import from another launcher";
+  if (!info.installs.length) {
+    $("import-body").innerHTML = `<p class="lead">No Cobbleverse installs found in Modrinth App, Prism Launcher, CurseForge, GDLauncher, ATLauncher or the Minecraft Launcher.</p>
+      <div class="actions"><button class="btn secondary" data-close>Close</button></div>`;
+    return;
+  }
+  const first = !info.installed;
+  const cards = info.installs.map((x, i) => `
+    <label class="inst ${i === 0 ? "sel" : ""}">
+      <input type="radio" name="inst" value="${i}" ${i === 0 ? "checked" : ""}>
+      <span class="radio"></span>
+      <span class="inst-main">
+        <b>${esc(x.name)}</b>
+        <span class="inst-meta">
+          <span class="pill">${esc(x.launcher)}</span>
+          ${x.version ? `<span class="pill ${x.version === info.serverVersion ? "good" : "new"}">v${esc(x.version)}</span>` : ""}
+          <span class="pill">${x.worlds} world${x.worlds === 1 ? "" : "s"}</span>
+          <span class="pill">${x.mods} mods</span>
+        </span>
+        <span class="inst-path">${esc(x.path)}</span>
+      </span>
+    </label>`).join("");
+  $("import-body").innerHTML = `
+    <p class="lead">${first ? "Import it to keep your stuff and skip most of the download." : "Copy your stuff over. Nothing already in this launcher gets overwritten."}</p>
+    ${cards}
+    <div class="what"><span>Worlds &amp; singleplayer saves</span><span>Keybinds &amp; video settings</span>
+      <span>Map data &amp; waypoints</span><span>Screenshots, resource &amp; shader packs</span>
+      ${first ? `<span>Reuses mod files that match ${esc(info.serverVersion)}</span>` : ""}<span>Your other launcher stays untouched</span></div>
+    <div class="actions">
+      <button class="btn secondary" id="imp-skip">${first ? "Start fresh" : "Cancel"}</button>
+      <button class="btn" id="imp-go">${first ? "Import &amp; set up" : "Import"}</button>
+    </div>`;
+  for (const el of document.querySelectorAll(".inst")) {
+    el.addEventListener("click", () => {
+      document.querySelectorAll(".inst").forEach((e) => e.classList.remove("sel"));
+      el.classList.add("sel");
+    });
+  }
+  $("imp-skip").addEventListener("click", () => { api.dismiss_import(); closeOverlays(); });
+  $("imp-go").addEventListener("click", async () => {
+    const i = Number(document.querySelector(".inst input:checked").value);
+    closeOverlays(); setBusy(true);
+    $("status-line").textContent = `Importing from ${info.installs[i].launcher}…`;
+    if (!(await api.import_install(info.installs[i].path))) setBusy(false);
+  });
+}
+
 function closeOverlays() { for (const o of document.querySelectorAll(".overlay")) o.hidden = true; }
 
 /* ------------------------------------------------------------------ wiring */
@@ -205,6 +258,7 @@ async function init() {
   refreshServer();
   loadNotes();
   setInterval(refreshServer, 30000);
+  if (!state.installedVersion) openImport(true);
 
   $("btn-play").addEventListener("click", async () => {
     if (busy) return;
@@ -218,6 +272,7 @@ async function init() {
   $("btn-close").addEventListener("click", () => api.close());
   $("btn-settings").addEventListener("click", () => { $("settings").hidden = false; });
   $("btn-updates").addEventListener("click", openUpdates);
+  $("btn-import").addEventListener("click", () => openImport(false));
   $("ram").addEventListener("input", syncRam);
   $("ram").addEventListener("change", (e) => api.set_ram(e.target.value));
   for (const o of document.querySelectorAll(".overlay")) {

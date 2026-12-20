@@ -225,3 +225,20 @@ select {
 @keyframes slideout { to { transform: translateX(30px); opacity: 0; } }
 
 @keyframes rise { from { transform: translateY(14px); opacity: 0; } }
+
+/* ------------------------------------------------------------------ import */
+.lead { margin: -4px 0 14px; color: #c6cbe0; }
+.inst { display: flex; align-items: center; gap: 14px; padding: 14px 16px; margin-bottom: 10px; border-radius: 14px; background: rgba(255,255,255,.04); border: 1px solid var(--line); cursor: pointer; transition: border-color .15s, background .15s; }
+.inst:hover { background: rgba(255,255,255,.07); }
+.inst.sel { border-color: rgba(255,107,74,.7); background: rgba(255,107,74,.08); box-shadow: 0 0 0 3px rgba(255,107,74,.12); }
+.inst input { display: none; }
+.radio { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 2px solid rgba(255,255,255,.25); display: grid; place-items: center; }
+.inst.sel .radio { border-color: var(--accent); }
+.inst.sel .radio::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.inst-main { flex: 1; min-width: 0; }
+.inst-main b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inst-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.inst-path { margin-top: 4px; font-size: 11px; color: #6f789a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.what { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; margin: 4px 0 16px; padding: 12px 14px; border-radius: 12px; background: rgba(62,230,193,.05); border: 1px solid rgba(62,230,193,.15); font-size: 12.5px; color: #c6cbe0; }
+.what span::before { content: "✓ "; color: var(--teal); font-weight: 700; }
+.actions { display: flex; justify-content: flex-end; gap: 8px; }

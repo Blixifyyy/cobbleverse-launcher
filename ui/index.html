@@ -96,6 +96,11 @@
         <small class="muted">Cobbleverse runs well with 6–8 GB. Leave some for Windows.</small>
       </label>
       <div class="field">
+        <span>Already play Cobbleverse elsewhere?</span>
+        <small class="muted">Bring over worlds, keybinds, maps and screenshots from Modrinth App, Prism, CurseForge and others.</small>
+        <div class="row"><button class="btn secondary" id="btn-import">Import from another launcher</button></div>
+      </div>
+      <div class="field">
         <span>Launcher</span>
         <small class="muted" id="about"></small>
       </div>
@@ -107,6 +112,14 @@
     <div class="panel wide">
       <div class="panel-head"><h2>Updates</h2><button class="icon-btn" data-close><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6"/></svg></button></div>
       <div id="updates-body"><div class="spinner"></div></div>
+    </div>
+  </div>
+
+  <!-- Import modal -->
+  <div class="overlay" id="import" hidden>
+    <div class="panel wide">
+      <div class="panel-head"><h2 id="import-title">Found Cobbleverse on this PC</h2><button class="icon-btn" data-close><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3l-6 6"/></svg></button></div>
+      <div id="import-body"><div class="spinner"></div></div>
     </div>
   </div>
 

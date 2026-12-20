@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -34,7 +35,7 @@ from pathlib import Path
 
 import requests
 
-LAUNCHER_VERSION = "2.0.0"
+LAUNCHER_VERSION = "2.1.0"
 USER_AGENT = f"CobbleverseLauncher/{LAUNCHER_VERSION} (private launcher)"
 MODRINTH_API = "https://api.modrinth.com/v2"
 PRISM_REPO = "PrismLauncher/PrismLauncher"
@@ -290,7 +291,8 @@ def find_version(versions: list[dict], wanted: str) -> dict:
                        + ", ".join(v["version_number"] for v in versions[:10]))
 
 
-def install_modpack(ui: "Api", version: dict) -> None:
+def install_modpack(ui: "Api", version: dict, seed: Path | None = None) -> None:
+    """Install a version. `seed` = another install whose identical mod files are copied instead of downloaded."""
     installed = read_json(INSTALLED_FILE, {})
     num = version["version_number"]
     pack_file = next((f for f in version["files"] if f.get("primary")), version["files"][0])
@@ -307,12 +309,23 @@ def install_modpack(ui: "Api", version: dict) -> None:
         new_hashes: dict[str, str] = {}
         todo = []
         ui.emit(status="Checking mod files...", progress=None)
+        reuse = seed_index(seed, {f.get("fileSize") for f in files}) if seed else {}
+        reused = 0
         for f in files:
             rel = f["path"].replace("\\", "/")
             dest = safe_join(GAME_DIR, rel)
-            new_hashes[rel] = f["hashes"]["sha1"]
-            if not (dest.exists() and sha1_of(dest) == f["hashes"]["sha1"]):
-                todo.append((f["downloads"], dest, f["hashes"]["sha1"]))
+            sha = f["hashes"]["sha1"]
+            new_hashes[rel] = sha
+            if dest.exists() and sha1_of(dest) == sha:
+                continue
+            if sha in reuse:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(reuse[sha], dest)
+                reused += 1
+                continue
+            todo.append((f["downloads"], dest, sha))
+        if reused:
+            ui.emit(status=f"Reused {reused} mod files from your other install")
 
         if todo:
             ui.emit(status=f"Downloading {len(todo)} mods...", progress=0)
@@ -365,7 +378,9 @@ def prepare_game(ui: "Api") -> None:
         install_modpack(ui, r.json())
         return
     ui.emit(status="First run - fetching Cobbleverse...", progress=None)
-    install_modpack(ui, find_version(list_modpack_versions(), str(CONFIG.get("modpack_version", "latest"))))
+    seed = read_json(SETTINGS_FILE, {}).get("import_from")
+    install_modpack(ui, find_version(list_modpack_versions(), str(CONFIG.get("modpack_version", "latest"))),
+                    seed=Path(seed) if seed and Path(seed).is_dir() else None)
 
 
 def migrate_v1() -> None:
@@ -461,6 +476,182 @@ def ping_server(address: str, timeout: float = 4.0) -> dict:
             "version": data.get("version", {}).get("name", ""),
             "motd": re.sub(r"§.", "", _flatten_motd(data.get("description", ""))).strip(),
             "ping": round((time.perf_counter() - start) * 1000)}
+
+
+# --------------------------------------------------------------------------- existing installs (other launchers)
+
+# What gets copied from another install. Mods are NOT copied as-is: identical files are reused by hash,
+# so you always end up with exactly the server's modpack version.
+IMPORT_ITEMS = ["saves", "options.txt", "optionsof.txt", "optionsshaders.txt", "servers.dat",
+                "screenshots", "resourcepacks", "shaderpacks", "schematics",
+                "journeymap", "XaeroWorldMap", "XaeroWaypoints", "config/jei"]
+
+
+def _game_dir(inst: Path) -> Path | None:
+    for d in (inst, inst / "minecraft", inst / ".minecraft", inst / "instance"):
+        if (d / "mods").is_dir() or (d / "saves").is_dir() or (d / "options.txt").exists():
+            return d
+    return None
+
+
+def _ini_get(path: Path) -> dict:
+    out = {}
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if "=" in line and not line.startswith("["):
+                k, v = line.split("=", 1)
+                out[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return out
+
+
+def _modrinth_app_links(app_dir: Path) -> dict:
+    """{profile folder: (name, project_id, version_id)} from the Modrinth App database (old and new layout)."""
+    db = app_dir / "app.db"
+    if not db.exists():
+        return {}
+    out: dict = {}
+    try:
+        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=2)
+        try:
+            tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if {"instances", "instance_links"} <= tables:
+                q = ("SELECT i.path, i.name, l.modrinth_project_id, l.modrinth_version_id "
+                     "FROM instances i LEFT JOIN instance_links l ON l.instance_id = i.id")
+            elif "profiles" in tables:
+                q = "SELECT path, name, linked_project_id, linked_version_id FROM profiles"
+            else:
+                return {}
+            for path, name, proj, ver in con.execute(q):
+                out[path] = (name, proj, ver)
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return {}
+    return out
+
+
+def find_existing_installs(project_id: str | None = None, versions: list[dict] | None = None) -> list[dict]:
+    """Look for Cobbleverse in other launchers on this PC."""
+    appdata = Path(os.environ.get("APPDATA", Path.home()))
+    home = Path.home()
+    by_id = {v["id"]: v["version_number"] for v in (versions or [])}
+    found: list[dict] = []
+
+    def matches(*names) -> bool:
+        return any(n and "cobbleverse" in str(n).lower() for n in names)
+
+    def add(launcher: str, name: str, inst: Path, version: str | None = None) -> None:
+        gd = _game_dir(inst)
+        if gd is None:
+            return
+        try:
+            if DATA.resolve() in gd.resolve().parents:
+                return  # that's us
+        except OSError:
+            return
+        saves = gd / "saves"
+        mods = gd / "mods"
+        found.append({
+            "launcher": launcher, "name": name, "path": str(gd), "version": version,
+            "worlds": sum(1 for p in saves.iterdir() if p.is_dir()) if saves.is_dir() else 0,
+            "mods": sum(1 for p in mods.iterdir() if p.suffix == ".jar") if mods.is_dir() else 0,
+            "modified": max((gd / f).stat().st_mtime for f in ("options.txt", "mods", ".") if (gd / f).exists()),
+        })
+
+    # Modrinth App (current and old folder name)
+    for app in (appdata / "ModrinthApp", appdata / "com.modrinth.theseus"):
+        links = _modrinth_app_links(app)
+        prof_root = app / "profiles"
+        if not prof_root.is_dir():
+            continue
+        for inst in prof_root.iterdir():
+            name, proj, ver = links.get(inst.name, (inst.name, None, None))
+            if matches(inst.name, name) or (project_id and proj == project_id):
+                add("Modrinth App", name, inst, by_id.get(ver or ""))
+
+    # Prism / PolyMC / MultiMC-style launchers
+    for launcher, root in (("Prism Launcher", appdata / "PrismLauncher"), ("PolyMC", appdata / "PolyMC")):
+        inst_root = root / "instances"
+        if not inst_root.is_dir():
+            continue
+        for inst in inst_root.iterdir():
+            cfg = _ini_get(inst / "instance.cfg")
+            if matches(inst.name, cfg.get("name"), cfg.get("ManagedPackName")) or \
+                    (project_id and cfg.get("ManagedPackID") == project_id):
+                add(launcher, cfg.get("name", inst.name), inst,
+                    by_id.get(cfg.get("ManagedPackVersionID", "")) or cfg.get("ManagedPackVersionName"))
+
+    # CurseForge
+    cf = home / "curseforge" / "minecraft" / "Instances"
+    if cf.is_dir():
+        for inst in cf.iterdir():
+            meta = read_json(inst / "minecraftinstance.json", {})
+            if matches(inst.name, meta.get("name")):
+                add("CurseForge", meta.get("name", inst.name), inst)
+
+    # GDLauncher, ATLauncher
+    for launcher, root in (("GDLauncher", appdata / "gdlauncher_carbon" / "data" / "instances"),
+                           ("GDLauncher", appdata / "gdlauncher_next" / "instances"),
+                           ("ATLauncher", appdata / "ATLauncher" / "instances")):
+        if root.is_dir():
+            for inst in root.iterdir():
+                if matches(inst.name):
+                    add(launcher, inst.name, inst)
+
+    # Official Minecraft Launcher profiles with their own game folder
+    lp = read_json(appdata / ".minecraft" / "launcher_profiles.json", {})
+    for prof in (lp.get("profiles") or {}).values():
+        gd = prof.get("gameDir")
+        if gd and matches(prof.get("name"), gd) and Path(gd).is_dir():
+            add("Minecraft Launcher", prof.get("name") or Path(gd).name, Path(gd))
+
+    seen, unique = set(), []
+    for f in sorted(found, key=lambda x: -x["modified"]):
+        if f["path"] not in seen:
+            seen.add(f["path"])
+            unique.append(f)
+    return unique
+
+
+def seed_index(seed: Path, sizes: set) -> dict:
+    """sha1 -> file, for files in another install whose size matches something the pack needs."""
+    out = {}
+    for sub in ("mods", "resourcepacks", "shaderpacks"):
+        d = seed / sub
+        if not d.is_dir():
+            continue
+        for p in d.iterdir():
+            try:
+                if p.is_file() and p.stat().st_size in sizes:
+                    out[sha1_of(p)] = p
+            except OSError:
+                pass
+    return out
+
+
+def import_user_data(ui: "Api", src: Path) -> int:
+    """Copy worlds/settings/maps from another install. Never overwrites anything already here."""
+    files = []
+    for item in IMPORT_ITEMS:
+        p = src / item
+        if p.is_file():
+            files.append((p, GAME_DIR / item))
+        elif p.is_dir():
+            for f in p.rglob("*"):
+                if f.is_file():
+                    files.append((f, GAME_DIR / item / f.relative_to(p)))
+    files = [(a, b) for a, b in files if not b.exists()]
+    total = sum(a.stat().st_size for a, _ in files) or 1
+    done = 0
+    for n, (a, b) in enumerate(files, 1):
+        b.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(a, b)
+        done += a.stat().st_size
+        if n % 25 == 0 or n == len(files):
+            ui.emit(status=f"Copying worlds & settings  {n}/{len(files)}", progress=done / total)
+    return len(files)
 
 
 # --------------------------------------------------------------------------- launcher self-update
@@ -648,6 +839,40 @@ class Api:
                 raise RuntimeError("You already have the newest launcher.")
             apply_launcher_update(self, info)
         return self._bg(work)
+
+    # import from other launchers ------------------------------------------
+    def find_imports(self) -> dict:
+        try:
+            versions = self._versions()
+        except Exception:  # noqa: BLE001 - still detect by name when offline
+            versions = []
+        project_id = versions[0].get("project_id") if versions else None
+        settings = read_json(SETTINGS_FILE, {})
+        return {"installs": find_existing_installs(project_id, versions),
+                "dismissed": bool(settings.get("import_dismissed")),
+                "serverVersion": str(CONFIG.get("modpack_version", "latest")),
+                "installed": read_json(INSTALLED_FILE, {}).get("version_number")}
+
+    def dismiss_import(self) -> None:
+        s = read_json(SETTINGS_FILE, {})
+        s["import_dismissed"] = True
+        write_json(SETTINGS_FILE, s)
+
+    def import_install(self, path: str) -> bool:
+        src = Path(path)
+
+        def work():
+            if not src.is_dir():
+                raise RuntimeError("That folder doesn't exist anymore.")
+            s = read_json(SETTINGS_FILE, {})
+            s.update(import_from=str(src), import_dismissed=True)
+            write_json(SETTINGS_FILE, s)
+            migrate_v1()
+            n = import_user_data(self, src)
+            if not read_json(INSTALLED_FILE, {}).get("modrinth_version_id"):
+                prepare_game(self)  # reuses matching mod files instead of downloading them
+            self.emit(status=f"Imported {n} files from your other install", progress=1)
+        return self._bg(work, "Import finished - ready to play")
 
     def open_folder(self) -> None:
         if os.name == "nt":

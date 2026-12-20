@@ -63,10 +63,17 @@ PLAY never updates anything. Click **Updates** in the launcher:
 
 * **Modpack**: pick a version and click *Install*. Only changed files download, and mods the new version
   dropped are removed. Your keybinds, video settings and server list are kept. It warns you if the version doesn't match the server.
-* **Launcher**: installs a newer release from GitHub and restarts.
+* **Launcher**: installs a newer release from GitHub and restarts. It also replaces your `config.json`
+  with the one attached to that release (the old one is kept as `config.json.bak`).
+* **Server settings**: if the latest release's `config.json` differs from yours (new server name, address,
+  modpack version…), click *Apply settings*. No new .exe is needed.
 * **Game engine**: updates the hidden copy of Prism Launcher.
 
-When you update the server to a new Cobbleverse version, change `modpack_version` in `config.json` too, then each player installs that version from Updates.
+**Changing settings for everyone** (e.g. a new Cobbleverse version on the server, or a new server name):
+1. Edit `config.json` in this repo and commit.
+2. Publish a new release (raise `LAUNCHER_VERSION` first; the build checks it matches the tag).
+3. Each player clicks **Updates**. The launcher update brings the new `config.json` with it. If the
+   modpack version changed, they then install it from the modpack list.
 
 > ⚠️ Launcher self-updates only work if this repo is **public**. The launcher can't see a private repo's releases.
 

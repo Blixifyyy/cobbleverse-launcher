@@ -170,8 +170,18 @@ async function openUpdates() {
   html += `<div class="upd"><div class="upd-head"><h3>Launcher</h3>`;
   if (!u.updateRepo) html += `<span class="pill">Off</span></div><p>Self-update isn't set up in config.json.</p></div>`;
   else if (u.launcherError) html += `<span class="pill">Unavailable</span></div><p>${esc(u.launcherError)}</p></div>`;
-  else if (u.launcher) html += `<span class="pill new">${esc(u.launcher.version)} available</span></div><p>You have v${esc(u.launcherVersion)}.</p><div class="row"><button class="btn" id="btn-upd-launcher">Update &amp; restart</button></div></div>`;
+  else if (u.launcher) html += `<span class="pill new">${esc(u.launcher.version)} available</span></div><p>You have v${esc(u.launcherVersion)}.${u.config ? " Also updates the server settings." : ""}</p><div class="row"><button class="btn" id="btn-upd-launcher">Update &amp; restart</button></div></div>`;
   else html += `<span class="pill good">Up to date</span></div><p>v${esc(u.launcherVersion)}</p></div>`;
+
+  // Server settings (config.json from the latest release)
+  if (u.config && !u.launcher) {
+    html += `<div class="upd"><div class="upd-head"><h3>Server settings</h3><span class="pill new">Changed in ${esc(u.config.release)}</span></div>
+      <p>New ${esc(u.config.changed.join(", "))}.</p>
+      ${u.config.modpack_version && u.config.modpack_version !== u.server ? `<p class="warn">The server now runs Cobbleverse ${esc(u.config.modpack_version)}. Install it from the modpack list after applying.</p>` : ""}
+      <div class="row"><button class="btn" id="btn-upd-config">Apply settings</button></div></div>`;
+  } else if (u.configError) {
+    html += `<div class="upd"><div class="upd-head"><h3>Server settings</h3><span class="pill">Unavailable</span></div><p>${esc(u.configError)}</p></div>`;
+  }
 
   // Engine
   html += `<div class="upd"><div class="upd-head"><h3>Game engine <span class="muted small">(Prism Launcher)</span></h3>`;
@@ -192,6 +202,7 @@ async function openUpdates() {
     await api.install_version(chosen.id);
   });
   $("btn-upd-launcher")?.addEventListener("click", async () => { closeOverlays(); setBusy(true); await api.update_launcher(); });
+  $("btn-upd-config")?.addEventListener("click", async () => { closeOverlays(); setBusy(true); await api.update_config(); });
   $("btn-upd-engine")?.addEventListener("click", async () => { closeOverlays(); setBusy(true); await api.update_engine(); });
 }
 

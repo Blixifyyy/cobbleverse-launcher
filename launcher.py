@@ -35,7 +35,7 @@ from pathlib import Path
 
 import requests
 
-LAUNCHER_VERSION = "2.1.1"
+LAUNCHER_VERSION = "2.2.0"
 USER_AGENT = f"CobbleverseLauncher/{LAUNCHER_VERSION} (private launcher)"
 MODRINTH_API = "https://api.modrinth.com/v2"
 PRISM_REPO = "PrismLauncher/PrismLauncher"
@@ -715,7 +715,7 @@ def _vtuple(v: str) -> tuple:
     return tuple(int(x) for x in "".join(c if c.isdigit() else " " for c in v).split()[:4] or [0])
 
 
-def check_launcher_update() -> dict | None:
+def latest_release() -> dict | None:
     repo = CONFIG.get("launcher_update_repo", "").strip()
     if not repo:
         return None
@@ -723,8 +723,13 @@ def check_launcher_update() -> dict | None:
     if r.status_code == 404:
         raise RuntimeError("No releases visible on GitHub (none yet, or the repo is private).")
     r.raise_for_status()
-    rel = r.json()
-    if _vtuple(rel["tag_name"]) <= _vtuple(LAUNCHER_VERSION):
+    return r.json()
+
+
+def check_launcher_update(rel: dict | None = None) -> dict | None:
+    """The latest release's .exe, if it is newer than this launcher."""
+    rel = rel or latest_release()
+    if not rel or _vtuple(rel["tag_name"]) <= _vtuple(LAUNCHER_VERSION):
         return None
     asset = next((a for a in rel.get("assets", []) if a["name"].lower().endswith(".exe")), None)
     if asset is None:
@@ -732,13 +737,64 @@ def check_launcher_update() -> dict | None:
     return {"version": rel["tag_name"], "url": asset["browser_download_url"], "notes": rel.get("body") or ""}
 
 
-def apply_launcher_update(ui: "Api", info: dict) -> None:
+# --------------------------------------------------------------------------- config.json sync
+
+def config_path() -> Path:
+    """The config.json the launcher reads first (next to the .exe)."""
+    return app_dir() / "config.json"
+
+
+def fetch_release_config(rel: dict) -> dict | None:
+    asset = next((a for a in rel.get("assets", []) if a["name"] == "config.json"), None)
+    if asset is None:
+        return None
+    r = session.get(asset["browser_download_url"], timeout=30)
+    r.raise_for_status()
+    new = r.json()
+    if not isinstance(new, dict) or not new.get("server_address") or not new.get("modrinth_project"):
+        raise RuntimeError("The release's config.json looks broken, so it was not applied.")
+    return new
+
+
+def check_config_update(rel: dict | None = None) -> dict | None:
+    """If the latest release's config.json differs from ours: the new config and which settings changed."""
+    rel = rel or latest_release()
+    if not rel:
+        return None
+    new = fetch_release_config(rel)
+    if new is None:
+        return None
+    current = read_json(config_path(), None) or CONFIG
+    changed = sorted(k for k in set(new) | set(current) if new.get(k) != current.get(k))
+    if not changed:
+        return None
+    return {"config": new, "changed": changed, "release": rel["tag_name"]}
+
+
+def apply_config(new: dict) -> None:
+    """Replace config.json (keeping a .bak of the old one) and use it right away."""
+    path = config_path()
+    if path.exists():
+        shutil.copy2(path, path.with_suffix(".json.bak"))
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(new, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    CONFIG.clear()
+    CONFIG.update(new)
+
+
+def apply_launcher_update(ui: "Api", info: dict, rel: dict | None = None) -> None:
     if not getattr(sys, "frozen", False):
         raise RuntimeError("Self-update only works from the built .exe.")
     exe = Path(sys.executable)
     new = exe.with_name(exe.stem + ".new.exe")
     ui.emit(status=f"Downloading launcher {info['version']}...", progress=0)
     download([info["url"]], new, on_bytes=lambda d, t: ui.emit(progress=d / t))
+    # Bring config.json up to date with the same release.
+    cfg = check_config_update(rel)
+    if cfg:
+        ui.emit(status="Updating server settings...")
+        apply_config(cfg["config"])
     bat = exe.with_name("_update_launcher.bat")
     bat.write_text("@echo off\r\n:wait\r\ntimeout /t 1 /nobreak >nul\r\n"
                    f'move /y "{new}" "{exe}" >nul 2>&1 || goto wait\r\n'
@@ -856,7 +912,20 @@ class Api:
                      "server": str(CONFIG.get("modpack_version", "latest")),
                      "updateRepo": bool(CONFIG.get("launcher_update_repo", "").strip())}
         try:
-            out["launcher"] = check_launcher_update()
+            rel = latest_release()
+            out["launcher"] = check_launcher_update(rel)
+            try:
+                cfg = check_config_update(rel)
+                if cfg:
+                    labels = {"server_name": "server name", "server_address": "server address",
+                              "modpack_version": "modpack version", "auto_join_server": "auto-join",
+                              "default_ram_gb": "default memory", "extra_jvm_args": "Java options",
+                              "launcher_title": "launcher title"}
+                    out["config"] = {"changed": [labels.get(k, k) for k in cfg["changed"]],
+                                     "release": cfg["release"],
+                                     "modpack_version": cfg["config"].get("modpack_version")}
+            except Exception as e:  # noqa: BLE001
+                out["configError"] = str(e)
         except Exception as e:  # noqa: BLE001
             out["launcherError"] = str(e)
         try:
@@ -889,11 +958,21 @@ class Api:
 
     def update_launcher(self) -> bool:
         def work():
-            info = check_launcher_update()
+            rel = latest_release()
+            info = check_launcher_update(rel)
             if not info:
                 raise RuntimeError("You already have the newest launcher.")
-            apply_launcher_update(self, info)
+            apply_launcher_update(self, info, rel)
         return self._bg(work)
+
+    def update_config(self) -> bool:
+        def work():
+            cfg = check_config_update()
+            if not cfg:
+                raise RuntimeError("Your server settings are already up to date.")
+            apply_config(cfg["config"])
+            self._versions_cache = None
+        return self._bg(work, "Server settings updated")
 
     # import from other launchers ------------------------------------------
     def find_imports(self) -> dict:

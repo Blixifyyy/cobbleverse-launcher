@@ -4,7 +4,7 @@ A private Windows launcher for our Cobbleverse server. Press **PLAY** and it:
 
 1. Downloads the **Cobbleverse** modpack from Modrinth (the version set in `config.json`, 1.7.42) the first time.
 2. Sets up Minecraft, Fabric and Java.
-3. Starts the game and joins **76.179.160.165:25566**.
+3. Starts the game. It opens to the main menu; the launcher doesn't join or add any server (that's what blixi.xyz is for).
 
 It also shows whether the server is online and who's on it, plus the modpack's patch notes.
 
@@ -63,9 +63,8 @@ Download `CobbleverseLauncher.exe` and `config.json` from the
 
 | Key | What it does |
 |---|---|
-| `server_name`, `server_address` | Shown in the launcher; the address is also the server you join |
+| `server_name`, `server_address` | Shown in the launcher and used for the status check and wake-up |
 | `modpack_version` | The Cobbleverse version the server runs. Installed on first PLAY and marked "(server)" in Updates |
-| `auto_join_server` | `true` = join the server on launch, `false` = open the main menu |
 | `launcher_update_repo` | GitHub repo the launcher checks for its own updates |
 | `default_ram_gb` | Starting memory (also adjustable in Settings) |
 

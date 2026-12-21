@@ -2,7 +2,6 @@
   "launcher_title": "Cobbleverse Launcher",
   "server_name": "Cobbleverse",
   "server_address": "76.179.160.165:25566",
-  "auto_join_server": true,
   "status_api": "https://blixi.xyz/api/status/minecraft",
   "website": "https://blixi.xyz",
   "links": [

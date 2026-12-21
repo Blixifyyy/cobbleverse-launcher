@@ -6,7 +6,7 @@ Cobbleverse Launcher - a private launcher for one Minecraft server.
   Microsoft's approval to sign players in. No Azure app needed.
 * Modpack: Cobbleverse is installed from Modrinth into a Prism instance. PLAY never
   updates it; updates happen only from the Updates window.
-* Join: Prism is started with --launch <instance> --server <address>.
+* Launch: Prism is started with --launch <instance>; the game opens to the main menu (no server is joined or added).
 
 Settings: config.json (next to the .exe wins over the bundled one).
 Data: %APPDATA%\\CobbleverseLauncher
@@ -35,14 +35,14 @@ from pathlib import Path
 
 import requests
 
-LAUNCHER_VERSION = "2.4.1"
+LAUNCHER_VERSION = "2.5.0"
 USER_AGENT = f"CobbleverseLauncher/{LAUNCHER_VERSION} (private launcher)"
 MODRINTH_API = "https://api.modrinth.com/v2"
 PRISM_REPO = "PrismLauncher/PrismLauncher"
 INSTANCE_ID = "cobbleverse"
 
 # Files the player owns; the modpack never overwrites them once they exist.
-USER_OWNED_FILES = {"options.txt", "servers.dat", "optionsof.txt", "optionsshaders.txt"}
+USER_OWNED_FILES = {"options.txt", "servers.dat", "optionsof.txt", "optionsshaders.txt"}  # never overwritten
 
 
 # --------------------------------------------------------------------------- paths / config
@@ -358,7 +358,6 @@ def install_modpack(ui: "Api", version: dict, seed: Path | None = None) -> None:
     write_pack_profile(index["dependencies"])
     write_json(INSTALLED_FILE, {"modrinth_version_id": version["id"], "version_number": num,
                                 "minecraft": index["dependencies"].get("minecraft"), "hashes": new_hashes})
-    ensure_server_in_list()
     ui.emit(status=f"Cobbleverse {num} installed", progress=1)
 
 
@@ -393,24 +392,6 @@ def migrate_v1() -> None:
                 shutil.move(str(src), str(GAME_DIR / name))
         (DATA / ".migrated").touch()
         INSTALLED_FILE.unlink(missing_ok=True)  # old file list pointed at the old folder
-
-
-# --------------------------------------------------------------------------- servers.dat (minimal NBT)
-
-def _nbt_str(s: str) -> bytes:
-    b = s.encode("utf-8")
-    return struct.pack(">H", len(b)) + b
-
-
-def ensure_server_in_list() -> None:
-    path = GAME_DIR / "servers.dat"
-    if path.exists():
-        return
-    entry = (b"\x08" + _nbt_str("name") + _nbt_str(CONFIG["server_name"])
-             + b"\x08" + _nbt_str("ip") + _nbt_str(CONFIG["server_address"])
-             + b"\x01" + _nbt_str("acceptTextures") + b"\x01" + b"\x00")
-    path.write_bytes(b"\x0a" + _nbt_str("") + b"\x09" + _nbt_str("servers") + b"\x0a"
-                     + struct.pack(">i", 1) + entry + b"\x00")
 
 
 # --------------------------------------------------------------------------- server status (Minecraft server list ping)
@@ -1024,18 +1005,10 @@ class Api:
             ram = int(read_json(SETTINGS_FILE, {}).get("ram_gb", CONFIG.get("default_ram_gb", 6)))
             prepare_game(self)
             configure_prism(ram)
-            if CONFIG.get("auto_join_server", True):
-                st = server_status()
-                if st.get("sleeping") or st.get("starting"):
-                    if not wake_and_wait(self):
-                        raise RuntimeError("The server is still asleep. Try PLAY again in a minute.")
-                    self.emit(status="Server is awake!", progress=None, server=server_status())
             exe = prism_exe()
             if exe is None:
                 raise RuntimeError("Game engine missing - press Play again.")
-            args = [str(exe), "--launch", INSTANCE_ID]
-            if CONFIG.get("auto_join_server", True):
-                args += ["--server", CONFIG["server_address"]]
+            args = [str(exe), "--launch", INSTANCE_ID]  # opens to the main menu; no server is joined or added
             flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
             subprocess.Popen(args, cwd=str(exe.parent), env=fresh_env(), creationflags=flags)
             self.emit(status="Starting Minecraft...", progress=1, launched=True)
@@ -1053,8 +1026,7 @@ class Api:
                 cfg = check_config_update(rel)
                 if cfg:
                     labels = {"server_name": "server name", "server_address": "server address",
-                              "modpack_version": "modpack version", "auto_join_server": "auto-join",
-                              "default_ram_gb": "default memory", "extra_jvm_args": "Java options",
+                              "modpack_version": "modpack version", "default_ram_gb": "default memory", "extra_jvm_args": "Java options",
                               "launcher_title": "launcher title"}
                     out["config"] = {"changed": [labels.get(k, k) for k in cfg["changed"]],
                                      "release": cfg["release"],

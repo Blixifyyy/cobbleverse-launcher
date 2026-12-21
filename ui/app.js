@@ -377,6 +377,7 @@ async function init() {
   state = await api.get_state();
   renderState();
   renderLinks();
+  updatePlayLock();  // stays locked ("Checking the server…") until the first status check
   music.el = $("music");
   syncMusicUi();
   music.start();

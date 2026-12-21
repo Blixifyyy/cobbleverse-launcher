@@ -4,6 +4,9 @@ const $ = (id) => document.getElementById(id);
 let api = null;
 let state = null;
 let busy = false;
+let serverAwake = false;   // PLAY only works while the server is up
+let serverState = "unknown";
+let lockMessage = null;
 
 /* ------------------------------------------------------------------ helpers */
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -130,6 +133,9 @@ function syncRam() {
 }
 
 function renderServer(s) {
+  serverAwake = !!s.online;
+  serverState = s.online ? "online" : s.starting ? "starting" : s.sleeping ? "sleeping" : "offline";
+  updatePlayLock();
   const dot = $("status-dot"), wake = $("btn-wake");
   wake.hidden = true;
   $("names").innerHTML = "";
@@ -145,18 +151,32 @@ function renderServer(s) {
     dot.className = "pulse start";
     $("status-text").textContent = "Server waking up…";
     $("players").textContent = "–"; $("ping").textContent = "–";
-    $("motd").textContent = "Give it a minute or two. PLAY joins as soon as it's ready.";
+    $("motd").textContent = "Give it a cpl mins. PLAY unlocks as soon as it's awake.";
   } else if (s.sleeping) {
     dot.className = "pulse sleep";
     $("status-text").textContent = "Server sleeping";
     $("players").textContent = "0"; $("ping").textContent = "–";
-    $("motd").textContent = "It naps when nobody's on. PLAY wakes it up and joins when it's ready.";
+    $("motd").textContent = "Wake up server n then press play after a cpl mins";
     wake.hidden = busy;
   } else {
     dot.className = "pulse off";
     $("status-text").textContent = "Server offline";
     $("players").textContent = "–"; $("ping").textContent = "–";
     $("motd").textContent = "Can't reach the server right now.";
+  }
+}
+
+function updatePlayLock() {
+  const play = $("btn-play");
+  if (busy) return;
+  const locked = !serverAwake;
+  play.disabled = locked;
+  play.classList.toggle("locked", locked);
+  const msg = { sleeping: "Wake up the server first", starting: "Server is waking up…",
+                offline: "Server is offline", unknown: "Checking the server…" }[serverState];
+  if (locked) { $("status-line").textContent = msg; lockMessage = msg; }
+  else if (lockMessage !== null && $("status-line").textContent === lockMessage) {
+    $("status-line").textContent = "Ready to play"; lockMessage = null;
   }
 }
 
@@ -195,7 +215,8 @@ function setBusy(on) {
   if (!on) play.classList.remove("indeterminate");
   for (const id of ["btn-updates", "btn-settings"]) $(id).disabled = on;
   $("play-label").innerHTML = on ? "WORKING…" : '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>PLAY';
-  if (!on) $("play-fill").style.width = "0";
+  if (!on) { $("play-fill").style.width = "0"; play.disabled = false; updatePlayLock(); }
+  else play.disabled = false;
 }
 
 window.onLauncherEvent = (ev) => {
@@ -361,11 +382,12 @@ async function init() {
   music.start();
   refreshServer();
   loadNotes();
-  setInterval(refreshServer, 30000);
+  // Check often while the server is asleep or waking, so PLAY unlocks soon after it's up.
+  (function poll() { setTimeout(async () => { if (!busy) await refreshServer().catch(() => {}); poll(); }, serverAwake ? 30000 : 8000); })();
   if (!state.installedVersion) openImport(true);
 
   $("btn-play").addEventListener("click", async () => {
-    if (busy) return;
+    if (busy || !serverAwake) return;
     music.stopForGame();
     setBusy(true);
     $("status-line").textContent = "Getting ready…";

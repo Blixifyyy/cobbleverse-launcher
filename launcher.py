@@ -35,7 +35,7 @@ from pathlib import Path
 
 import requests
 
-LAUNCHER_VERSION = "2.4.0"
+LAUNCHER_VERSION = "2.4.1"
 USER_AGENT = f"CobbleverseLauncher/{LAUNCHER_VERSION} (private launcher)"
 MODRINTH_API = "https://api.modrinth.com/v2"
 PRISM_REPO = "PrismLauncher/PrismLauncher"

@@ -25,8 +25,9 @@ Everything lives in `%APPDATA%\CobbleverseLauncher` (Prism in `prism\`, the game
 * **Server status** comes from `blixi.xyz/api/status/minecraft` (`status_api` in `config.json`), so the launcher
   can tell when the server is **sleeping** or **starting**, not just online/offline. If the site can't be reached it
   pings the server directly.
-* **The server wakes up from the launcher.** When AMP has put it to sleep, PLAY wakes it, waits until it's up and then joins.
-  There's also a **Wake up server** button. It works like the website's wake-up: a join attempt on the game port,
+* **The server wakes up from the launcher.** When AMP has put it to sleep, click **Wake up server** and wait a couple
+  of minutes. **PLAY stays locked until the server is awake**, and the launcher checks every few seconds so it unlocks
+  as soon as the server is up. It works like the website's wake-up: a join attempt on the game port,
   which AMP's sleep mode answers by starting the server. No code word is needed or stored.
 * **Links** to blixi.xyz, YouTube and Twitch sit under the server card (`website` and `links` in `config.json`).
 

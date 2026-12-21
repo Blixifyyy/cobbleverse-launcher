@@ -1,4 +1,4 @@
-# Builds CobbleverseLauncher.exe on Windows and attaches it to a GitHub Release
+# Builds CobbleLaunch.exe on Windows and attaches it to a GitHub Release
 # whenever you push a tag like v1.0.1. The launcher's "Check for updates" reads these releases.
 name: Build & release launcher
 
@@ -38,14 +38,14 @@ jobs:
           python tools/make_version_info.py
           $icon = @()
           if (Test-Path ui/icon.ico) { $icon = @("--icon", "ui/icon.ico") }
-          pyinstaller --noconfirm --onefile --windowed --name CobbleverseLauncher `
+          pyinstaller --noconfirm --onefile --windowed --name CobbleLaunch `
             --add-data "config.json;." --add-data "ui;ui" @icon --version-file file_version_info.txt `
             --collect-all webview launcher.py
 
       - name: Self-test the built exe
         shell: pwsh
         run: |
-          $p = Start-Process dist\CobbleverseLauncher.exe -ArgumentList "--selftest" -Wait -PassThru
+          $p = Start-Process dist\CobbleLaunch.exe -ArgumentList "--selftest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Self-test failed with exit code $($p.ExitCode)" }
           "Self-test passed"
 
@@ -54,7 +54,7 @@ jobs:
         timeout-minutes: 3   # a broken restart shows an error dialog and hangs, so fail fast
         run: |
           $marker = Join-Path $env:RUNNER_TEMP "restart-ok.txt"
-          $p = Start-Process dist\CobbleverseLauncher.exe -ArgumentList "--selftest-restart", "`"$marker`"" -Wait -PassThru
+          $p = Start-Process dist\CobbleLaunch.exe -ArgumentList "--selftest-restart", "`"$marker`"" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Restart self-test: first copy failed ($($p.ExitCode))" }
           for ($i = 0; $i -lt 30 -and -not (Test-Path $marker); $i++) { Start-Sleep 1 }
           if (-not (Test-Path $marker)) { throw "Restart self-test failed: the relaunched copy did not start" }
@@ -62,9 +62,9 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: CobbleverseLauncher
+          name: CobbleLaunch
           path: |
-            dist/CobbleverseLauncher.exe
+            dist/CobbleLaunch.exe
             config.json
 
       - name: Publish release
@@ -72,6 +72,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/CobbleverseLauncher.exe
+            dist/CobbleLaunch.exe
             config.json
           generate_release_notes: true

@@ -1,6 +1,6 @@
-# Cobbleverse Launcher
+# CobbleLaunch
 
-A private Windows launcher for our Cobbleverse server. Press **PLAY** and it:
+CobbleLaunch is a private Windows launcher for our Cobbleverse server. Press **PLAY** and it:
 
 1. Downloads the **Cobbleverse** modpack from Modrinth (the version set in `config.json`, 1.7.42) the first time.
 2. Sets up Minecraft, Fabric and Java.
@@ -50,7 +50,7 @@ You can run it again any time from **Settings → Import from another launcher**
 
 ## Getting the launcher
 
-Download `CobbleverseLauncher.exe` and `config.json` from the
+Download `CobbleLaunch.exe` and `config.json` from the
 [Releases page](https://github.com/Blixifyyy/cobbleverse-launcher/releases) and keep them in the same folder.
 
 > Windows SmartScreen may warn about an unsigned .exe the first time: *More info → Run anyway*.
@@ -100,7 +100,7 @@ GitHub builds the .exe for you (`.github/workflows/release.yml`):
 
 1. Raise `LAUNCHER_VERSION` at the top of `launcher.py` (e.g. `2.0.1`) and commit.
 2. On GitHub: *Releases → Draft a new release → new tag `v2.0.1` → Publish*.
-3. A few minutes later the release has `CobbleverseLauncher.exe` and `config.json` attached.
+3. A few minutes later the release has `CobbleLaunch.exe` and `config.json` attached.
 
 The build fails if the tag doesn't match `LAUNCHER_VERSION`, and it runs the finished .exe once as a self-test.
 

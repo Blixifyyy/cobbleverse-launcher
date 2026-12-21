@@ -12,12 +12,12 @@ t = tuple(parts)
   kids=[
     StringFileInfo([StringTable('040904B0', [
       StringStruct('CompanyName', 'Blixifyyy'),
-      StringStruct('FileDescription', 'Cobbleverse Launcher'),
+      StringStruct('FileDescription', 'CobbleLaunch'),
       StringStruct('FileVersion', '{ver}'),
-      StringStruct('InternalName', 'CobbleverseLauncher'),
+      StringStruct('InternalName', 'CobbleLaunch'),
       StringStruct('LegalCopyright', 'Open source - github.com/Blixifyyy/cobbleverse-launcher'),
-      StringStruct('OriginalFilename', 'CobbleverseLauncher.exe'),
-      StringStruct('ProductName', 'Cobbleverse Launcher'),
+      StringStruct('OriginalFilename', 'CobbleLaunch.exe'),
+      StringStruct('ProductName', 'CobbleLaunch'),
       StringStruct('ProductVersion', '{ver}')])]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
   ]

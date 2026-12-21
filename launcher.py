@@ -1,5 +1,5 @@
 """
-Cobbleverse Launcher - a private launcher for one Minecraft server.
+CobbleLaunch - a private Cobbleverse launcher for one Minecraft server.
 
 * Looks: an HTML/CSS interface (ui/) in a native window (pywebview + Edge WebView2).
 * Sign-in: handled by a hidden, portable copy of Prism Launcher, which already has
@@ -9,7 +9,7 @@ Cobbleverse Launcher - a private launcher for one Minecraft server.
 * Launch: Prism is started with --launch <instance>; the game opens to the main menu (no server is joined or added).
 
 Settings: config.json (next to the .exe wins over the bundled one).
-Data: %APPDATA%\\CobbleverseLauncher
+Data: %APPDATA%\\CobbleverseLauncher (old name kept so existing installs carry over)
 """
 
 from __future__ import annotations
@@ -35,8 +35,8 @@ from pathlib import Path
 
 import requests
 
-LAUNCHER_VERSION = "2.5.0"
-USER_AGENT = f"CobbleverseLauncher/{LAUNCHER_VERSION} (private launcher)"
+LAUNCHER_VERSION = "2.6.0"
+USER_AGENT = f"CobbleLaunch/{LAUNCHER_VERSION} (private launcher)"
 MODRINTH_API = "https://api.modrinth.com/v2"
 PRISM_REPO = "PrismLauncher/PrismLauncher"
 INSTANCE_ID = "cobbleverse"
@@ -1170,7 +1170,7 @@ def main() -> None:
     import webview
     api = Api()
     window = webview.create_window(
-        CONFIG.get("launcher_title", "Cobbleverse Launcher"),
+        CONFIG.get("launcher_title", "CobbleLaunch"),
         url=str(bundled_dir() / "ui" / "index.html"),
         js_api=api, width=1040, height=640, resizable=False, frameless=True,
         easy_drag=False, background_color="#070a14",

@@ -129,25 +129,55 @@ function syncRam() {
   $("ram-val").textContent = `${r.value} GB`;
 }
 
-async function refreshServer() {
-  const btn = $("btn-refresh");
-  btn.classList.add("spin"); setTimeout(() => btn.classList.remove("spin"), 450);
-  const s = await api.server_status();
-  const dot = $("status-dot");
-  dot.className = "pulse " + (s.online ? "on" : "off");
+function renderServer(s) {
+  const dot = $("status-dot"), wake = $("btn-wake");
+  wake.hidden = true;
+  $("names").innerHTML = "";
   if (s.online) {
+    dot.className = "pulse on";
     $("status-text").textContent = "Server online";
     $("players").textContent = `${s.players}/${s.max}`;
-    $("ping").textContent = `${s.ping} ms`;
+    $("ping").textContent = s.ping == null ? "–" : `${s.ping} ms`;
     $("motd").textContent = s.motd || "";
     $("names").innerHTML = (s.names || []).map((n) =>
       `<span><img src="https://mc-heads.net/avatar/${encodeURIComponent(n)}/36" onerror="this.style.visibility='hidden'" alt="">${esc(n)}</span>`).join("");
+  } else if (s.starting) {
+    dot.className = "pulse start";
+    $("status-text").textContent = "Server waking up…";
+    $("players").textContent = "–"; $("ping").textContent = "–";
+    $("motd").textContent = "Give it a minute or two. PLAY joins as soon as it's ready.";
+  } else if (s.sleeping) {
+    dot.className = "pulse sleep";
+    $("status-text").textContent = "Server sleeping";
+    $("players").textContent = "0"; $("ping").textContent = "–";
+    $("motd").textContent = "It naps when nobody's on. PLAY wakes it up and joins when it's ready.";
+    wake.hidden = busy;
   } else {
+    dot.className = "pulse off";
     $("status-text").textContent = "Server offline";
     $("players").textContent = "–"; $("ping").textContent = "–";
     $("motd").textContent = "Can't reach the server right now.";
-    $("names").innerHTML = "";
   }
+}
+
+async function refreshServer() {
+  const btn = $("btn-refresh");
+  btn.classList.add("spin"); setTimeout(() => btn.classList.remove("spin"), 450);
+  renderServer(await api.server_status());
+}
+
+const LINK_ICONS = {
+  site: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
+  youtube: '<svg viewBox="0 0 24 24"><rect x="2.5" y="5.5" width="19" height="13" rx="4"/><path d="M10 9.5v5l4.5-2.5z" fill="currentColor" stroke="none"/></svg>',
+  twitch: '<svg viewBox="0 0 24 24"><path d="M4 3h16v11l-4 4h-4l-3 3v-3H4z"/><path d="M11 8v4M16 8v4"/></svg>',
+};
+
+function renderLinks() {
+  const items = [];
+  if (state.website) items.push({ label: state.website.replace(/^https?:\/\//, "").replace(/\/$/, ""), url: state.website, icon: "site", cls: "site" });
+  for (const l of state.links || []) items.push({ label: l.label, url: l.url, icon: l.label.toLowerCase() in LINK_ICONS ? l.label.toLowerCase() : "site" });
+  $("links").innerHTML = items.map((l, i) => `<button class="link ${l.cls || ""}" data-i="${i}">${LINK_ICONS[l.icon]}${esc(l.label)}</button>`).join("");
+  for (const el of $("links").querySelectorAll(".link")) el.addEventListener("click", () => api.open_url(items[+el.dataset.i].url));
 }
 
 async function loadNotes() {
@@ -170,6 +200,7 @@ function setBusy(on) {
 
 window.onLauncherEvent = (ev) => {
   if (ev.status) $("status-line").textContent = ev.status;
+  if (ev.server) renderServer(ev.server);
   if ("progress" in ev) {
     const play = $("btn-play");
     if (ev.progress === null) play.classList.add("indeterminate");
@@ -184,6 +215,7 @@ window.onLauncherEvent = (ev) => {
   }
   if (ev.done) {
     setBusy(false);
+    setTimeout(refreshServer, 300);
     if (ev.error) { toast(ev.error, "error", 9000); $("status-line").textContent = "Something went wrong"; }
     api.get_state().then((s) => { state = s; renderState(); loadNotes(); });
   }
@@ -323,6 +355,7 @@ async function init() {
   api = window.pywebview.api;
   state = await api.get_state();
   renderState();
+  renderLinks();
   music.el = $("music");
   syncMusicUi();
   music.start();
@@ -339,6 +372,13 @@ async function init() {
     if (!(await api.play())) setBusy(false);
   });
   $("btn-refresh").addEventListener("click", refreshServer);
+  $("btn-wake").addEventListener("click", async () => {
+    if (busy) return;
+    $("btn-wake").hidden = true;
+    setBusy(true);
+    $("status-line").textContent = "Waking up the server…";
+    if (!(await api.wake_server())) setBusy(false);
+  });
   $("btn-folder").addEventListener("click", () => api.open_folder());
   $("btn-min").addEventListener("click", () => api.minimize());
   $("btn-close").addEventListener("click", () => api.close());

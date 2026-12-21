@@ -35,7 +35,7 @@ from pathlib import Path
 
 import requests
 
-LAUNCHER_VERSION = "2.3.0"
+LAUNCHER_VERSION = "2.4.0"
 USER_AGENT = f"CobbleverseLauncher/{LAUNCHER_VERSION} (private launcher)"
 MODRINTH_API = "https://api.modrinth.com/v2"
 PRISM_REPO = "PrismLauncher/PrismLauncher"
@@ -456,6 +456,76 @@ def _flatten_motd(d) -> str:
     if isinstance(d, dict):
         return d.get("text", "") + "".join(_flatten_motd(x) for x in d.get("extra", []))
     return ""
+
+
+def knock_server(address: str, timeout: float = 5.0) -> None:
+    """Wake a sleeping AMP server by starting a player login on the game port (what blixi.xyz does too).
+    AMP's sleep mode boots the real server when someone tries to join."""
+    host, port = split_address(address)
+    with socket.create_connection((host, port), timeout=timeout) as s:
+        s.settimeout(timeout)
+        h, name = host.encode(), b"WakeUp"
+        hs = b"\x00" + _varint(767) + _varint(len(h)) + h + struct.pack(">H", port) + _varint(2)
+        login = b"\x00" + _varint(len(name)) + name + os.urandom(16)
+        s.sendall(_varint(len(hs)) + hs + _varint(len(login)) + login)
+        try:
+            s.recv(256)  # AMP answers with a "server is starting" disconnect
+        except OSError:
+            pass
+
+
+def site_status() -> dict | None:
+    """Status from blixi.xyz, which also knows when AMP has the server asleep or starting."""
+    url = CONFIG.get("status_api", "").strip()
+    if not url:
+        return None
+    r = session.get(url, timeout=8)
+    r.raise_for_status()
+    d = r.json()
+    return d if isinstance(d, dict) and "online" in d else None
+
+
+def server_status() -> dict:
+    """Best view of the server: blixi.xyz for sleeping/starting, a direct ping for latency and names."""
+    site = None
+    try:
+        site = site_status()
+    except Exception:  # noqa: BLE001 - site down: fall back to pinging the server ourselves
+        site = None
+    if site and (site.get("sleeping") or site.get("starting")):
+        return {"online": False, "sleeping": bool(site.get("sleeping")), "starting": bool(site.get("starting")),
+                "players": 0, "max": 0, "source": "blixi.xyz"}
+    try:
+        d = ping_server(CONFIG["server_address"])
+        d["source"] = "ping"
+        return d
+    except Exception as e:  # noqa: BLE001
+        if site and site.get("online"):  # site can see it even if this PC's ping failed
+            return {"online": True, "players": site.get("players", 0), "max": site.get("max", 0),
+                    "motd": site.get("motd") or "", "version": site.get("version") or "", "names": [],
+                    "ping": None, "source": "blixi.xyz"}
+        return {"online": False, "error": str(e), "source": "blixi.xyz" if site else "ping"}
+
+
+def wake_and_wait(ui: "Api", limit_s: int = 240) -> bool:
+    """Knock until the server is up. Returns True once it answers."""
+    start = time.time()
+    last_knock = 0.0
+    while time.time() - start < limit_s:
+        st = server_status()
+        if st.get("online"):
+            return True
+        if not st.get("starting") and time.time() - last_knock > 45:
+            try:
+                knock_server(CONFIG["server_address"])
+            except OSError:
+                pass
+            last_knock = time.time()
+        waited = int(time.time() - start)
+        ui.emit(status=f"Waking up the server...  {waited // 60}:{waited % 60:02d}", progress=None,
+                server={**st, "starting": True})
+        time.sleep(5)
+    return False
 
 
 def ping_server(address: str, timeout: float = 4.0) -> dict:
@@ -908,6 +978,8 @@ class Api:
             "ramMax": max(4, min(32, total_ram_gb() - 2)),
             "engineInstalled": prism_exe() is not None,
             "background": background_url(),
+            "website": CONFIG.get("website"),
+            "links": CONFIG.get("links", []),
             "music": prepare_music(),
             "musicEnabled": bool(settings.get("music_enabled", True)),
             "musicVolume": float(settings.get("music_volume", 0.35)),
@@ -925,10 +997,17 @@ class Api:
         write_json(SETTINGS_FILE, s)
 
     def server_status(self) -> dict:
-        try:
-            return ping_server(CONFIG["server_address"])
-        except Exception as e:  # noqa: BLE001
-            return {"online": False, "error": str(e)}
+        return server_status()
+
+    def wake_server(self) -> bool:
+        def work():
+            if not wake_and_wait(self):
+                raise RuntimeError("The server didn't wake up. Try again in a minute.")
+        return self._bg(work, "Server is awake - press PLAY")
+
+    def open_url(self, url: str) -> None:
+        if isinstance(url, str) and url.startswith(("https://", "http://")):
+            webbrowser.open(url)
 
     def changelog(self) -> dict:
         try:
@@ -945,6 +1024,12 @@ class Api:
             ram = int(read_json(SETTINGS_FILE, {}).get("ram_gb", CONFIG.get("default_ram_gb", 6)))
             prepare_game(self)
             configure_prism(ram)
+            if CONFIG.get("auto_join_server", True):
+                st = server_status()
+                if st.get("sleeping") or st.get("starting"):
+                    if not wake_and_wait(self):
+                        raise RuntimeError("The server is still asleep. Try PLAY again in a minute.")
+                    self.emit(status="Server is awake!", progress=None, server=server_status())
             exe = prism_exe()
             if exe is None:
                 raise RuntimeError("Game engine missing - press Play again.")

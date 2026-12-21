@@ -20,6 +20,16 @@ Prism is a popular open-source launcher that already has that approval.
 
 Everything lives in `%APPDATA%\CobbleverseLauncher` (Prism in `prism\`, the game in `prism\instances\cobbleverse\minecraft\`).
 
+## blixi.xyz integration
+
+* **Server status** comes from `blixi.xyz/api/status/minecraft` (`status_api` in `config.json`), so the launcher
+  can tell when the server is **sleeping** or **starting**, not just online/offline. If the site can't be reached it
+  pings the server directly.
+* **The server wakes up from the launcher.** When AMP has put it to sleep, PLAY wakes it, waits until it's up and then joins.
+  There's also a **Wake up server** button. It works like the website's wake-up: a join attempt on the game port,
+  which AMP's sleep mode answers by starting the server. No code word is needed or stored.
+* **Links** to blixi.xyz, YouTube and Twitch sit under the server card (`website` and `links` in `config.json`).
+
 ## Already have Cobbleverse in another launcher?
 
 On first start the launcher looks for existing Cobbleverse installs in **Modrinth App, Prism Launcher,

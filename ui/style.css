@@ -252,3 +252,16 @@ select {
 .switch input:checked + i::after { transform: translateX(18px); }
 .switch input:disabled + i { opacity: .35; cursor: default; }
 input[type=range]:disabled { opacity: .35; }
+
+/* ------------------------------------------------------------------ server states + blixi.xyz links */
+.pulse.sleep { background: #ffb84d; box-shadow: 0 0 10px rgba(255,184,77,.7); }
+.pulse.start { background: #ffb84d; box-shadow: 0 0 12px #ffb84d; }
+.pulse.start::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; border: 2px solid #ffb84d; animation: ping 1.2s ease-out infinite; }
+.btn.wake { display: inline-flex; align-items: center; gap: 8px; margin-top: 12px; background: linear-gradient(135deg, #ffd27a, #ff9a3c); color: #2a1600; }
+.btn.wake svg { width: 16px; height: 16px; }
+.btn.wake[hidden] { display: none; }
+.links { display: flex; gap: 8px; margin-top: 14px; }
+.link { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px; border-radius: 10px; font-size: 12.5px; font-weight: 600; color: #c3c9de; background: rgba(255,255,255,.05); border: 1px solid var(--line); transition: background .15s, color .15s, border-color .15s; }
+.link:hover { background: rgba(255,255,255,.1); color: var(--ink); border-color: rgba(255,255,255,.18); }
+.link svg { width: 15px; height: 15px; }
+.link.site { color: #ffd7b0; border-color: rgba(255,107,74,.35); background: rgba(255,107,74,.08); }
